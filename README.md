@@ -163,6 +163,10 @@ cmake --build build/host
 python src/tests/host/mock_ps4.py --self-test
 ```
 
+## Python PoC (no ESP hardware)
+
+[`poc/autojb4_poc.py`](poc/README.md) reimplements the core AutoJB4 behaviour (UDP 987 discovery, TCP 997 pairing/login, User's Guide macro / startTitle launch, UDP 53 DNS redirect + Sony blocklist, HTTP/HTTPS manuals redirect, latched auto-trigger watch daemon) as a single Python script that runs directly on a PC/laptop on the same LAN as the PS4 — no ESP board needed. Verify it without a PS4 via `python poc/autojb4_poc.py --loopback-test`.
+
 ## Credits & Licenses
 
 - Original idea inspired by [The Taint of Greatness](https://www.youtube.com/@taintofgreatness) (YouTube) — thanks for the ESP32 auto-jailbreak concept.

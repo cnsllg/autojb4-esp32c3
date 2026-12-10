@@ -1,0 +1,107 @@
+# AutoJB4 Python PoC (no ESP hardware)
+
+`autojb4_poc.py` is a proof-of-concept that runs the AutoJB4 logic directly
+on a PC or laptop — no ESP32/ESP32-C3, no extra hardware. The PC only needs
+to be on the same LAN as the PS4.
+
+Everything the firmware does over the wire is reproduced in pure Python
+(stdlib + `cryptography`): UDP 987 discovery (SRCH/WAKEUP), TCP 997
+pairing/login (RSA-2048 OAEP-SHA1 + AES-128-CBC), RemoteControl macro or
+startTitle launch, the UDP 53 DNS redirect/Sony-blocklist/forwarder, the
+HTTP/HTTPS manuals redirect with `/__autojb4/*` handshake endpoints, MiM
+credential capture, and a `--watch` daemon that auto-triggers once per PS4
+boot / Rest-Mode wake (latched, like the firmware FSM).
+
+## ESP firmware → PC PoC mapping
+
+| ESP32 firmware | Python PoC |
+|---|---|
+| BOOT button short/long press | CLI actions (`--launch-guide`, `--key`, `--macro`) or `--watch` daemon |
+| SoftAP setup portal `AutoJB4-Setup` | Not needed — the PC is already on your LAN; pass `--credential` / `--decimal-account-id` on the command line |
+| NVS config store | CLI flags (or env `AUTOJB4_CREDENTIAL`) |
+| `idf.py` build / `esptool` flash | `python poc/autojb4_poc.py ...` — nothing to build |
+| HTTP dashboard + API | Status page + `/api/status` on `--http-port`; control stays on the CLI/`--watch` |
+| HTTPS 443 redirect server (embedded cert) | `--https-port` with a freshly generated self-signed cert for `manuals.playstation.net/.com` |
+| Always-on 5 V USB power | The PC must stay on (and awake) on the LAN |
+
+## Requirements
+
+- Python 3.10+
+- `cryptography`: `python -m pip install cryptography`
+- Same LAN/subnet as the PS4 (no AP/client isolation)
+- Windows Firewall: allow Python on private networks when prompted
+- Ports 53 / 80 / 443 must be free (stop IIS or other services using them,
+  or pick alternate `--dns-port` / `--http-port` / `--https-port` values)
+
+## Verify without a PS4 (loopback test)
+
+```powershell
+python poc/autojb4_poc.py --loopback-test
+```
+
+This drives the full client against the repo's mock PS4
+(`src/tests/host/mock_ps4.py`) on 127.0.0.1 and also exercises discovery,
+the DNS server, and the HTTP/HTTPS redirect servers. Expected output ends
+with `ALL LOOPBACK TESTS PASSED`.
+
+## Usage against a real PS4
+
+### 1. Discover the PS4
+
+```powershell
+python poc/autojb4_poc.py --discover
+```
+
+### 2. Get a credential (pick one)
+
+```powershell
+# Option A: offline/jailbroken PS4 — decimal Account ID (auto-hashes to SHA-256)
+python poc/autojb4_poc.py --ps4-ip <PS4_IP> --decimal-account-id <DECIMAL_ID> --launch-guide
+
+# Option B: 64-hex user-credential captured via the Second Screen app (MiM)
+python poc/autojb4_poc.py --capture-credential
+#   ...then open the PS4 Second Screen app on your phone, select this PoC,
+#      and copy the printed credential for the next commands.
+```
+
+### 3. Pair + launch once (manual test)
+
+```powershell
+python poc/autojb4_poc.py --ps4-ip <PS4_IP> --credential <64HEX> --launch-guide
+# First run: the PS4 shows an 8-digit PIN (Settings > Mobile App Connection
+# Settings > Add Device). The script prompts for it interactively, or pass
+# it directly: --pin 12345678
+```
+
+Other one-shot actions: `--boot-title NPXS20102` (startTitle mode),
+`--key ps`, `--macro "up,right*3,enter,wait:600,ps"`, `--standby`,
+`--wake` (Rest Mode wake over UDP 987),
+`--press-ps-after-delay-ms 15000` (wait for the exploit, then press PS).
+
+### 4. Full hands-free mode (equivalent of the flashed firmware)
+
+```powershell
+python poc/autojb4_poc.py --watch --credential <64HEX> --pin 12345678 `
+  --dns-server --http-port 80 --https-port 443
+```
+
+Then configure the PS4 once (same as for the firmware):
+
+- **Settings → Network → Set Up Internet Connection → Custom**
+  - DNS: Primary and Secondary = your PC's LAN IP (printed by the script)
+  - MTU: Automatic, Proxy: Do Not Use
+- Keep the PC on, awake, with a stable LAN IP (DHCP reservation recommended)
+
+Now turning the PS4 on (or waking it from Rest Mode) triggers the launch
+automatically, `manuals.playstation.net/.com` resolves to this PC, the
+HTTPS server redirects the browser to your exploit host (default Entry4),
+and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
+
+## Limitations vs the ESP firmware
+
+- The PC must stay powered on and on the same LAN; OS sleep/hibernate stops it.
+- Status page is read-only — PS4 control is via CLI flags or `--watch`.
+- HTTPS uses a self-signed certificate generated at startup (same trust
+  model as the firmware); check the PS4 date/time if the browser warns.
+- Pairing PIN is prompted in the terminal on first login (or pass `--pin`).
+- One process handles one PS4 session at a time (same as the firmware).
