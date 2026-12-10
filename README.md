@@ -1,52 +1,58 @@
 > [!IMPORTANT]
+> This fork targets the **ESP32-C3**. Upstream `autojb4.bin` binaries were built for the Xtensa ESP32 and **must not** be flashed to a C3 — the device will not boot. Always build from source with `CONFIG_IDF_TARGET="esp32c3"` and flash with `--chip esp32c3`.
+
+> [!IMPORTANT]
 > The default **Entry4** jailbreak (`e4.alexutzu.pro`) is **experimental** and only supports a few firmware versions — unless you're on **14.02**, you should change it to a different jailbreak host in the settings. **AutoJB4** itself has been tested, just not thoroughly enough yet, though the method should work on most PS4 firmwares.
 
-# AutoJB4 — PS4 Auto-Jailbreak (**ESP32**)
+# AutoJB4 — PS4 Auto-Jailbreak (**ESP32-C3**)
 
-Firmware for an **ESP32** that automates triggering a browser-based PS4 jailbreak (such as **Entry4**) when the console boots—no PC or manual controller input required after initial setup.
+Firmware for an **ESP32-C3** that automates triggering a browser-based PS4 jailbreak (such as **Entry4**) when the console boots—no PC or manual controller input required after initial setup.
 
-> **Runs standalone on a 4 MB ESP32.** Polls the PS4 over **UDP 987** (Device Discovery Protocol), connects over **TCP 997** (PS4 Companion / Second Screen protocol using RSA-2048 OAEP-SHA1 + AES-128-CBC), navigates **Settings → User's Guide** via a RemoteControl macro or launches a Title ID (such as `NPXS20102`), redirects `manuals.playstation.net` / `manuals.playstation.com` through its built-in **UDP 53 DNS** and **HTTP/HTTPS** servers, and latches per session so it only triggers once per boot.
+> **Runs standalone on a 4 MB ESP32-C3.** Polls the PS4 over **UDP 987** (Device Discovery Protocol), connects over **TCP 997** (PS4 Companion / Second Screen protocol using RSA-2048 OAEP-SHA1 + AES-128-CBC), navigates **Settings → User's Guide** via a RemoteControl macro or launches a Title ID (such as `NPXS20102`), redirects `manuals.playstation.net` / `manuals.playstation.com` through its built-in **UDP 53 DNS** and **HTTP/HTTPS** servers, and latches per session so it only triggers once per boot.
 
 ## Install & Usage
 
-Requirements: a **4 MB ESP32** board (2.4 GHz Wi-Fi), **Python + `esptool`** (or **ESP-IDF**) to flash, and a **PS4** on the same local network.
+Requirements: a **4 MB ESP32-C3** board (2.4 GHz Wi-Fi), **Python + `esptool`** (or **ESP-IDF v6.0.2**) to flash, and a **PS4** on the same local network.
 
-### 1. Flash the ESP32
+### 1. Flash the ESP32-C3
 
-Plug the ESP32 into your PC over USB. Check your serial port in Device Manager (Windows, e.g. `COM3`), `/dev/ttyUSB*` (Linux), or `/dev/cu.usbserial-*` (macOS).
+Plug the ESP32-C3 into your PC over USB. Check your serial port in Device Manager (Windows, e.g. `COM3`), `/dev/ttyUSB*` (Linux), or `/dev/cu.usbserial-*` (macOS).
 
 #### Option A: Flash prebuilt binaries (`esptool`)
 
-If you already have the built files under `build/firmware/` (from a release package or prior build; `build/` is gitignored in a fresh clone):
+If you already have the built files under `build/firmware/` (from a release package or prior C3 build; `build/` is gitignored in a fresh clone):
 
 ```powershell
 python -m pip install esptool
-python -m esptool --chip esp32 -p <PORT> -b 460800 --before default_reset --after hard_reset write_flash `
+python -m esptool --chip esp32c3 -p <PORT> -b 460800 --before default_reset --after hard_reset write_flash `
   --flash-mode dio --flash-freq 40m --flash-size 4MB `
   0x1000 build/firmware/bootloader/bootloader.bin `
   0x8000 build/firmware/partition_table/partition-table.bin `
   0x10000 build/firmware/autojb4.bin
 ```
 
+> Only use binaries from this fork's `autojb4-esp32c3` release. Binaries from upstream are for the original ESP32 and are incompatible.
+
 #### Option B: Build and flash with ESP-IDF
 
 ```powershell
+idf.py -C src/firmware -B build/firmware set-target esp32c3
 idf.py -C src/firmware -B build/firmware build
 idf.py -C src/firmware -B build/firmware -p <PORT> flash monitor
 ```
 
-> If flashing fails to connect on some ESP32 boards, hold the **BOOT** button (`GPIO 0`) on the board until `Writing at 0x...` starts.
+> If flashing fails to connect on some ESP32-C3 boards, hold the **BOOT** button (**GPIO 9 by default on C3 boards**) until `Writing at 0x...` starts.
 
 ### 2. Connect AutoJB4 to your Wi-Fi
 
-On first boot (or if Wi-Fi connection fails after 5 retries / 15s, or if you hold **BOOT (`GPIO 0`)** at power-on or for **>3 seconds**), the ESP32 creates an open setup Wi-Fi network named **`AutoJB4-Setup`** at `http://192.168.4.1/`.
+On first boot (or if Wi-Fi connection fails after 5 retries / 15s, or if you hold **BOOT (`GPIO 9` by default on C3)** at power-on or for **>3 seconds**), the ESP32-C3 creates an open setup Wi-Fi network named **`AutoJB4-Setup`** at `http://192.168.4.1/`.
 
 1. Connect a phone or PC to the **`AutoJB4-Setup`** Wi-Fi network and open `http://192.168.4.1/`.
-2. Under **2. Settings & Wi-Fi**, enter your home **Wi-Fi SSID** and **Wi-Fi Password** (must be **2.4 GHz**—ESP32 does not support 5 GHz).
+2. Under **2. Settings & Wi-Fi**, enter your home **Wi-Fi SSID** and **Wi-Fi Password** (must be **2.4 GHz**—ESP32-C3 does not support 5 GHz).
 3. Click **Save Config**, then click **Reboot ESP32** at the top of the page so it connects to your router.
-4. Find the ESP32's new IP address on your router's DHCP client list (or serial monitor: `AutoJB4 running (IP: ...)`), then open `http://<ESP32_IP>/` from any browser on your LAN (no authentication—use on a trusted network only).
+4. Find the ESP32-C3's new IP address on your router's DHCP client list (or serial monitor: `AutoJB4 running (IP: ...)`), then open `http://<ESP32C3_IP>/` from any browser on your LAN (no authentication—use on a trusted network only).
 
-> For reliable auto-triggering on boot, power the ESP32 from a wall USB adapter or router USB port so it stays online before the PS4 turns on.
+> For reliable auto-triggering on boot, power the ESP32-C3 from a wall USB adapter or router USB port so it stays online before the PS4 turns on.
 
 ### 3. Prepare your PS4
 
@@ -58,13 +64,13 @@ On the PS4, configure these settings once:
 4. **Point PS4 DNS to AutoJB4:** Go to **Settings → Network → Set Up Internet Connection**, choose **Use Wi-Fi** or **Use a LAN Cable**, select **Custom**, and set:
    - **IP Address Settings:** `Automatic`
    - **DHCP Host Name:** `Do Not Specify`
-   - **DNS Settings:** `Manual` → **Primary DNS:** `<ESP32_IP>`, **Secondary DNS:** `<ESP32_IP>` *(or `0.0.0.0` if your PS4 accepts it—do **not** set a public DNS like `8.8.8.8`, or the PS4 can bypass AutoJB4's redirect and Sony blocklist)*
+   - **DNS Settings:** `Manual` → **Primary DNS:** `<ESP32C3_IP>`, **Secondary DNS:** `<ESP32C3_IP>` *(or `0.0.0.0` if your PS4 accepts it—do **not** set a public DNS like `8.8.8.8`, or the PS4 can bypass AutoJB4's redirect and Sony blocklist)*
    - **MTU Settings:** `Automatic`
    - **Proxy Server:** `Do Not Use`
 
 ### 4. Get your PS4 credential & pair
 
-Make sure the PS4 is turned on and sitting on the home screen (same router/subnet as the ESP32, with no AP/client isolation). Open `http://<ESP32_IP>/` and confirm the status bar shows `PS4: <PS4_IP> (200)` (if it stays on `searching`, enter your PS4's IP manually in **PS4 IP**).
+Make sure the PS4 is turned on and sitting on the home screen (same router/subnet as the ESP32-C3, with no AP/client isolation). Open `http://<ESP32C3_IP>/` and confirm the status bar shows `PS4: <PS4_IP> (200)` (if it stays on `searching`, enter your PS4's IP manually in **PS4 IP**).
 
 In **1. Credential Setup**, provide your 64-character `user-credential` using either method:
 
@@ -87,25 +93,27 @@ Next, **pair AutoJB4 with the PS4**:
 
 ### 5. Configure auto-jailbreak & test
 
-In **2. Settings & Wi-Fi** and **3. DNS Server (UDP 53)** on `http://<ESP32_IP>/`:
+In **2. Settings & Wi-Fi** and **3. DNS Server (UDP 53)** on `http://<ESP32C3_IP>/`:
 
 - **Launch Mode:** Keep **`User's Guide (RemoteControl)`** (default). AutoJB4 navigates **Settings → User's Guide** using the **Remote Macro** (`up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter`).
 - **DNS Server (UDP 53):** Keep **Enable DNS Forwarding & Redirect Server** and **Built-in Sony Update/Telemetry Blocklist** checked. By default, `manuals.playstation.net` and `manuals.playstation.com` redirect to `https://e4.alexutzu.pro/auto` (or enter a local exploit host's **LAN IPv4** in **Redirect Target** to resolve directly to that server).
 - **Auto-trigger:** Keep **Auto-trigger on PS4 boot/idle** and **Only auto-trigger on Standby/Offline → Boot transition** checked so AutoJB4 runs once every time the PS4 boots or wakes from Rest Mode.
 - **Auto-exit browser (optional):** Check **Press PS button after exploit / handshake** and keep **Wait for Entry4 /auto completion handshake** checked. AutoJB4 waits for Entry4 to signal completion (plus 0.5s), then presses **PS** to return to the home screen. *(If using a host without Entry4 handshake, uncheck **Wait for Entry4 /auto completion handshake** and set **Exploit Delay (ms)** instead.)*
-- Click **Save Config**, then click **Launch Now** (or press **BOOT (`GPIO 0`)** briefly on the ESP32) to verify the PS4 opens **User's Guide** and loads your exploit host.
+- Click **Save Config**, then click **Launch Now** (or press **BOOT (`GPIO 9` by default on C3)** briefly on the ESP32-C3) to verify the PS4 opens **User's Guide** and loads your exploit host.
 
 ### Daily use & troubleshooting
 
 - **Automatic:** Turn on or wake your PS4 normally. Once the home screen settles (`status 200`, no running app), AutoJB4 waits 1.5s, logs in over TCP 997, opens **User's Guide**, and optionally exits the browser after completion.
-- **Manual controls:** Short-press **BOOT (`GPIO 0`)** to trigger a launch immediately; hold **BOOT** for **>3 seconds** to return to `AutoJB4-Setup` SoftAP mode. Use `http://<ESP32_IP>/` for **Launch Now**, **PS4 Standby**, **Reboot ESP32**, and live **Remote Control** keys (`UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `BACK`, `OPTION`, `PS`).
+- **Manual controls:** Short-press **BOOT (`GPIO 9` by default on C3)** to trigger a launch immediately; hold **BOOT** for **>3 seconds** to return to `AutoJB4-Setup` SoftAP mode. Use `http://<ESP32C3_IP>/` for **Launch Now**, **PS4 Standby**, **Reboot ESP32**, and live **Remote Control** keys (`UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `BACK`, `OPTION`, `PS`).
 
 **Troubleshooting:**
+
 - **`Login error 21: No matching PSN/offline Account ID on PS4`:** The decimal Account ID / `user-credential` does not match any profile on the PS4. Re-check your hex-to-decimal conversion or activate the offline profile in **Apollo Save Tool**.
 - **`PS4 Passcode required (code 22)` or `TCP 997 login failed (code 24)`:** The paired PS4 profile has a Login Passcode enabled (or the 4-digit passcode entered in AutoJB4 doesn't match). Either remove the passcode under **Settings → Login Settings → Login Passcode Management** (recommended for cold-boot Auto-Login) or enter the matching 4-digit code in **PS4 Login Passcode** and click **Save Config**. Because a failed auto-run stays latched for that boot session, click **Launch Now** (or short-press **BOOT**) manually after unlocking.
-- **User's Guide loads Sony's manual instead of the exploit:** Ensure PS4 **Primary DNS** and **Secondary DNS** are set to `<ESP32_IP>` (or `0.0.0.0` for Secondary), clear the PS4 browser's cookies/history, and verify the **Redirected** counter increments on `http://<ESP32_IP>/`.
+- **User's Guide loads Sony's manual instead of the exploit:** Ensure PS4 **Primary DNS** and **Secondary DNS** are set to `<ESP32C3_IP>` (or `0.0.0.0` for Secondary), clear the PS4 browser's cookies/history, and verify the **Redirected** counter increments on `http://<ESP32C3_IP>/`.
 - **SSL / date warning on User's Guide:** Make sure your PS4's system date/time is set accurately (`Settings → Date and Time`), and test **User's Guide** manually once if the browser prompts about the self-signed HTTPS redirect certificate.
 - **Remote macro lands on the wrong menu item:** Use the **Remote Control** buttons in the Web UI to step through your PS4's **Settings** menu and adjust **Remote Macro** / **Remote Key Delay (ms)** (default `80` ms).
+- **BOOT button does nothing:** Your board may wire BOOT to a different GPIO. Rebuild with `idf.py -C src/firmware -B build/firmware menuconfig` and set **AutoJB4 Configuration → BOOT/Trigger Button GPIO** to the pin used by your board (GPIO 9 is the C3 default; GPIO 0 is a strapping pin and should not be used).
 
 ## HTTP API & Handshake
 
@@ -121,29 +129,30 @@ The HTTP server (port `80`) serves the dashboard and JSON API (plus `302` redire
 | `/api/trigger` | `POST` | Trigger browser launch sequence immediately |
 | `/api/standby` | `POST` | Send PS4 standby command over TCP 997 |
 | `/api/key` | `POST` | Send a single RemoteControl button (`{"key":"ps"}`) |
-| `/api/reboot` | `POST` | Restart the ESP32 |
+| `/api/reboot` | `POST` | Restart the ESP32-C3 |
 | `/__autojb4/start`, `/__autojb4/done`, `/__autojb4/fail` | `GET` | Entry4 HTTP/HTTPS completion handshake signals |
 
-The browser payload can also signal progress without CORS/HTTPS requests via DNS lookups for `autojb4-start.playstation.net`, `autojb4-done.playstation.net`, or `autojb4-fail.playstation.net` (and `.com`), which the ESP32 intercepts on UDP 53.
+The browser payload can also signal progress without CORS/HTTPS requests via DNS lookups for `autojb4-start.playstation.net`, `autojb4-done.playstation.net`, or `autojb4-fail.playstation.net` (and `.com`), which the ESP32-C3 intercepts on UDP 53.
 
 ## Files
 
 | Path | Description |
 |---|---|
-| `build/firmware/autojb4.bin` | Built ESP32 application binary |
+| `build/firmware/autojb4.bin` | Built ESP32-C3 application binary |
 | `build/host/test_protocol.exe` | Built host protocol unit test binary |
 | `src/components/ps4_protocol/` | Portable C++17 PS4 DDP, encrypted TCP 997 packets, RemoteControl macro, and DNS codec library |
 | `src/firmware/main/` | ESP-IDF firmware (FSM, Wi-Fi manager, NVS config store, UDP 53 DNS server, HTTP/HTTPS server, PS4 client & crypto) |
 | `src/firmware/partitions.csv` | Custom 4 MB flash partition table (`nvs`, `phy_init`, `factory`) |
-| `src/firmware/sdkconfig.defaults` | Default ESP32 SDK configuration (4 MB flash, HTTPS server, mbedTLS SHA-1 / RSA-OAEP) |
+| `src/firmware/sdkconfig.defaults` | Default ESP32-C3 SDK configuration (4 MB flash, HTTPS server, mbedTLS SHA-1 / RSA-OAEP) |
 | `src/tests/host/` | Host C++ protocol unit tests (`test_protocol.cpp`) and Python mock PS4 server / self-test (`mock_ps4.py`) |
 
 ## Build & test from source
 
-Requires **ESP-IDF** (configured for `esp32`) for the firmware, and **CMake** + a **C++17** compiler + Python 3 (`cryptography`) for the host tests:
+Requires **ESP-IDF v6.0.2** (configured for `esp32c3`) for the firmware, and **CMake** + a **C++17** compiler + Python 3 (`cryptography`) for the host tests:
 
 ```powershell
-# ESP32 firmware
+# ESP32-C3 firmware
+idf.py -C src/firmware -B build/firmware set-target esp32c3
 idf.py -C src/firmware -B build/firmware build
 
 # Host protocol unit tests + mock PS4 wire self-test

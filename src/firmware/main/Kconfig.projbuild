@@ -34,10 +34,13 @@ menu "AutoJB4 Configuration"
 
     config AUTOJB4_BOOT_BTN_GPIO
         int "BOOT/Trigger Button GPIO"
-        range 0 39
-        default 0
+        range 0 21
+        default 9
         help
             GPIO number for short-press manual launch and 3s long-press SoftAP reset.
+            On ESP32-C3 boards the BOOT button is commonly wired to GPIO 9. GPIO 0
+            is a strapping pin and must not be held low at reset; other pins may be
+            reserved for the SPI flash. Check your board schematic before changing.
 
     config AUTOJB4_DEFAULT_WIFI_SSID
         string "Fallback Wi-Fi SSID (optional)"

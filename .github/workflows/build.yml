@@ -1,4 +1,4 @@
-name: Build ESP32 Firmware
+name: Build ESP32-C3 Firmware
 
 on:
   push:
@@ -169,7 +169,7 @@ jobs:
               out.write(f"version={version}\n")
           EOF
 
-      - name: Install ESP-IDF v6.0.2 (esp32)
+      - name: Install ESP-IDF v6.0.2 (esp32c3)
         run: |
           echo "IDF_PATH=$RUNNER_TEMP/esp-idf" >> "$GITHUB_ENV"
           echo "IDF_TOOLS_PATH=$RUNNER_TEMP/espressif" >> "$GITHUB_ENV"
@@ -178,11 +178,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-venv libusb-1.0-0 ccache
           git clone --depth 1 --branch v6.0.2 --recurse-submodules --shallow-submodules https://github.com/espressif/esp-idf.git "$IDF_PATH"
-          "$IDF_PATH/install.sh" esp32
+          "$IDF_PATH/install.sh" esp32c3
 
-      - name: Build ESP32 firmware
+      - name: Build ESP32-C3 firmware
         run: |
           . "$IDF_PATH/export.sh"
+          idf.py -C src/firmware -B build/firmware set-target esp32c3
           idf.py -C src/firmware -B build/firmware build
 
       - name: Run host tests
@@ -206,7 +207,7 @@ jobs:
               "build/firmware/flash_args",
               "build/firmware/flasher_args.json",
           ]
-          with zipfile.ZipFile("build/autojb4-esp32.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+          with zipfile.ZipFile("build/autojb4-esp32c3.zip", "w", zipfile.ZIP_DEFLATED) as zf:
               for path in files:
                   zf.write(path, path)
           EOF
@@ -214,10 +215,10 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: autojb4-esp32
+          name: autojb4-esp32c3
           if-no-files-found: error
           path: |
-            build/autojb4-esp32.zip
+            build/autojb4-esp32c3.zip
             build/firmware/autojb4.bin
             build/firmware/bootloader/bootloader.bin
             build/firmware/partition_table/partition-table.bin
@@ -229,10 +230,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: AutoJB4 v${{ steps.version.outputs.version }}
+          name: AutoJB4-ESP32C3 v${{ steps.version.outputs.version }}
           fail_on_unmatched_files: true
           files: |
-            build/autojb4-esp32.zip
+            build/autojb4-esp32c3.zip
             build/firmware/autojb4.bin
             build/firmware/bootloader/bootloader.bin
             build/firmware/partition_table/partition-table.bin
