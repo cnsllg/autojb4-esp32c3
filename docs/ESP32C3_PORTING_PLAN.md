@@ -262,8 +262,8 @@ Identify the C3 serial port in Device Manager first.
 ```powershell
 python -m esptool --chip esp32c3 -p COM3 -b 460800 `
   --before default_reset --after hard_reset write_flash `
-  --flash_mode dio --flash_freq 40m --flash_size 4MB `
-  0x1000 build/firmware/bootloader/bootloader.bin `
+  --flash_mode dio --flash_freq 80m --flash_size 4MB `
+  0x0 build/firmware/bootloader/bootloader.bin `
   0x8000 build/firmware/partition_table/partition-table.bin `
   0x10000 build/firmware/autojb4.bin
 

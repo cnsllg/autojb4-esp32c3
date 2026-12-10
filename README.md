@@ -25,8 +25,8 @@ If you already have the built files under `build/firmware/` (from a release pack
 ```powershell
 python -m pip install esptool
 python -m esptool --chip esp32c3 -p <PORT> -b 460800 --before default_reset --after hard_reset write_flash `
-  --flash-mode dio --flash-freq 40m --flash-size 4MB `
-  0x1000 build/firmware/bootloader/bootloader.bin `
+  --flash-mode dio --flash-freq 80m --flash-size 4MB `
+  0x0 build/firmware/bootloader/bootloader.bin `
   0x8000 build/firmware/partition_table/partition-table.bin `
   0x10000 build/firmware/autojb4.bin
 ```
