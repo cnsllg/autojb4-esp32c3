@@ -36,7 +36,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -136,12 +136,14 @@ def derive_credential(decimal_account_id: str) -> str:
     return hashlib.sha256(decimal_account_id.encode("ascii")).hexdigest()
 
 
-def resolve_credential(args) -> str | None:
+def resolve_credential(args, saved_credential: str = "") -> str | None:
+    """Precedence: --decimal-account-id > --credential > env > saved config."""
     if getattr(args, "decimal_account_id", None):
         cred = derive_credential(args.decimal_account_id)
         log(f"derived credential from decimal Account ID: {cred}")
         return cred
-    cred = (getattr(args, "credential", None) or os.environ.get("AUTOJB4_CREDENTIAL") or "").strip()
+    cred = (getattr(args, "credential", None) or os.environ.get("AUTOJB4_CREDENTIAL")
+            or saved_credential or "").strip()
     if not cred:
         return None
     if not re.fullmatch(r"[0-9a-fA-F]{64}", cred):
@@ -419,6 +421,7 @@ class Ps4Session:
         self.connected_at = 0.0
         self.public_key_pem = public_key_pem
         self.login_code: int | None = None
+        self.used_pin: str = ""
 
     # -- low level IO ------------------------------------------------------
     def _recv_exact(self, n: int) -> bytes:
@@ -485,6 +488,7 @@ class Ps4Session:
     # -- handshake + login -------------------------------------------------
     def connect_and_login(self, ip: str, port: int, credential: str,
                           pin: str = "", passcode: str = "") -> int:
+        self.used_pin = pin
         self.connected_at = time.monotonic()
         try:
             self.sock = socket.create_connection((ip, port), timeout=5)
@@ -944,11 +948,12 @@ def login_with_pin_retry(args, ip: str, port: int, credential: str, public_key_p
     code = session.connect_and_login(ip, port, credential,
                                      pin=args.pin or "", passcode=args.passcode or "")
     log(f"login result {code}: {LOGIN_RESULTS.get(code, 'unknown')}")
-    if code in (20, 23) and not args.pin and sys.stdin.isatty():
+    if code in (20, 23) and sys.stdin.isatty():
         session.close()
         pin = input("[poc] Enter the 8-digit PIN shown on the PS4 "
                     "(Settings > Mobile App Connection Settings > Add Device): ").strip()
         if pin:
+            args.pin = pin  # remember for later launches / watch re-triggers
             session = Ps4Session(public_key_pem)
             code = session.connect_and_login(ip, port, credential, pin=pin,
                                              passcode=args.passcode or "")
@@ -961,6 +966,7 @@ def login_with_pin_retry(args, ip: str, port: int, credential: str, public_key_p
 
 def run_one_shot(args, ip: str, port: int, credential: str, public_key_pem: bytes) -> int:
     session = login_with_pin_retry(args, ip, port, credential, public_key_pem)
+    args.used_pin = session.used_pin  # PIN that logged in OK (for persistence)
     try:
         if args.boot_title:
             code = session.start_title(args.boot_title, boot2=args.boot2)
@@ -992,7 +998,7 @@ def run_one_shot(args, ip: str, port: int, credential: str, public_key_pem: byte
         session.bye()
 
 
-def pick_ps4_ip(args) -> tuple[str, int]:
+def pick_ps4_ip(args, store=None) -> tuple[str, int]:
     if args.ps4_ip:
         return args.ps4_ip, args.ps4_port
     log("no --ps4-ip given, discovering on the LAN (UDP 987)...")
@@ -1004,10 +1010,16 @@ def pick_ps4_ip(args) -> tuple[str, int]:
         raise PocError("no PS4 answered UDP 987 discovery — pass --ps4-ip explicitly")
     first = found[0]
     ip = first.addr.rsplit(":", 1)[0]
+    if store is not None:
+        store.cfg.ps4_ip = ip
+        store.cfg.ps4_name = first.host_name
+        store.cfg.ps4_host_id = first.host_id
+        store.save()
+        log(f"saved PS4 {first.host_name or ip} ({ip}) to config")
     return ip, first.host_request_port or args.ps4_port
 
 
-def run_watch(args, credential: str, public_key_pem: bytes) -> int:
+def run_watch(args, credential: str, public_key_pem: bytes, store=None) -> int:
     """Latched auto-trigger: once per PS4 boot / Rest-Mode wake."""
     log("watch mode: polling PS4 discovery; will launch once per boot/wake (Ctrl+C to stop)")
     latched = False
@@ -1031,11 +1043,22 @@ def run_watch(args, credential: str, public_key_pem: bytes) -> int:
             elif not latched:
                 ip = args.ps4_ip or ps4.addr.rsplit(":", 1)[0]
                 port = ps4.host_request_port or args.ps4_port
+                if store is not None and store.cfg.ps4_ip != ip:
+                    store.cfg.ps4_ip = ip
+                    store.cfg.ps4_name = ps4.host_name
+                    store.cfg.ps4_host_id = ps4.host_id
+                    args.ps4_ip = ip
+                    store.save()
                 log(f"PS4 awake at {ip} (home screen) — triggering launch...")
                 latched = True  # latch even on failure, like the firmware FSM
                 try:
                     # Reuse one-shot machinery on a shallow copy of args.
                     run_one_shot(args, ip, port, credential, public_key_pem)
+                    if store is not None:
+                        store.cfg.paired = True
+                        if getattr(args, "used_pin", ""):
+                            store.cfg.pin = args.used_pin
+                        store.save()
                     log("launch sequence finished")
                 except PocError as exc:
                     log(f"launch failed (latched until next boot/wake): {exc}")
@@ -1043,6 +1066,525 @@ def run_watch(args, credential: str, public_key_pem: bytes) -> int:
     except KeyboardInterrupt:
         log("watch stopped")
         return 0
+
+
+# --------------------------------------------------------------------------
+# Persistent config (PC equivalent of the firmware NVS ConfigStore)
+# --------------------------------------------------------------------------
+# Saved automatically whenever discovery finds a PS4, a credential is
+# set/derived/captured, a pairing login succeeds, or a setting changes —
+# so repeat runs need no manual arguments (like the ESP32 firmware).
+
+@dataclass
+class PocConfig:
+    ps4_ip: str = ""
+    ps4_name: str = ""
+    ps4_host_id: str = ""
+    credential: str = ""
+    pin: str = ""
+    passcode: str = ""
+    paired: bool = False
+    launch_mode: str = "users_guide"  # "users_guide" | "start_title"
+    title_id: str = BROWSER_TITLE_ID
+    rc_macro: str = DEFAULT_MACRO
+    rc_key_delay_ms: int = 80
+    press_ps_after_ms: int = 0  # 0 = off
+    poll_interval_s: float = 2.0
+    dns_enabled: bool = True
+    dns_port: int = 53
+    http_port: int = 80  # 0 = off
+    https_port: int = 443  # 0 = off
+    redirect_domains: str = DEFAULT_REDIRECT_DOMAINS
+    redirect_target: str = DEFAULT_REDIRECT_TARGET
+    upstream: str = "1.1.1.1"
+    host_ip: str = ""  # empty = auto-detect this PC's LAN IP
+
+    @classmethod
+    def from_dict(cls, data) -> "PocConfig":
+        cfg = cls()
+        if not isinstance(data, dict):
+            return cfg
+        for key, value in data.items():
+            if key not in cfg.__dict__:
+                continue
+            default = cfg.__dict__[key]
+            try:
+                if isinstance(default, bool):
+                    setattr(cfg, key, bool(value))
+                elif isinstance(default, int):
+                    setattr(cfg, key, int(value))
+                elif isinstance(default, float):
+                    setattr(cfg, key, float(value))
+                elif isinstance(default, str):
+                    setattr(cfg, key, str(value))
+            except (TypeError, ValueError):
+                continue
+        return cfg
+
+
+def default_config_path() -> Path:
+    env = os.environ.get("AUTOJB4_POC_CONFIG", "")
+    if env:
+        return Path(env).expanduser()
+    return Path(__file__).resolve().with_name("autojb4_poc.json")
+
+
+class PocConfigStore:
+    """JSON file store; save() is atomic (tmp file + replace)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.cfg = PocConfig()
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.cfg = PocConfig.from_dict(data)
+        except (OSError, ValueError) as exc:
+            log(f"warning: could not read config {self.path} ({exc}); using defaults")
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(asdict(self.cfg), indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def reset(self) -> None:
+        # Keep object identity so interactive closures stay valid.
+        self.cfg.__dict__.update(PocConfig().__dict__)
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
+
+def mask_secret(value: str) -> str:
+    if not value:
+        return "(not set)"
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:8]}...{value[-4:]}"
+
+
+def cfg_to_args(cfg: PocConfig, **overrides) -> argparse.Namespace:
+    """Build the args namespace the session/watch machinery expects."""
+    ns = argparse.Namespace(
+        ps4_ip=cfg.ps4_ip, ps4_port=TCP_PORT,
+        pin=cfg.pin, passcode=cfg.passcode, used_pin="",
+        boot_title=cfg.title_id if cfg.launch_mode == "start_title" else "",
+        boot2=False,
+        launch_guide=cfg.launch_mode != "start_title",
+        macro="" if cfg.launch_mode == "start_title" else cfg.rc_macro,
+        key="", standby=False,
+        press_ps_after_delay_ms=cfg.press_ps_after_ms,
+        rc_key_delay_ms=cfg.rc_key_delay_ms,
+        poll_interval_s=cfg.poll_interval_s, discover_timeout=5.0,
+    )
+    for key, value in overrides.items():
+        setattr(ns, key, value)
+    return ns
+
+
+# --------------------------------------------------------------------------
+# Interactive menu (numbered, like a PC equivalent of the setup portal)
+# --------------------------------------------------------------------------
+
+class _MenuBack(Exception):
+    """User pressed Ctrl+C / EOF, or chose 'back'."""
+
+
+def _prompt(text: str) -> str:
+    try:
+        return input(text).strip()
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise _MenuBack() from exc
+
+
+def _ask(label: str, current: str = "") -> str:
+    raw = _prompt(f"{label} [{current}]: " if current else f"{label}: ")
+    return raw if raw else str(current)
+
+
+def _ask_int(label: str, current: int, lo: int, hi: int) -> int:
+    for _ in range(5):
+        raw = _prompt(f"{label} [{current}] ({lo}-{hi}): ")
+        if raw == "":
+            return current
+        try:
+            value = int(raw)
+        except ValueError:
+            print(f"  ! not a number: {raw!r}")
+            continue
+        if lo <= value <= hi:
+            return value
+        print(f"  ! out of range ({lo}-{hi})")
+    raise _MenuBack()
+
+
+def _ask_bool(label: str, current: bool) -> bool:
+    hint = "y" if current else "n"
+    for _ in range(5):
+        raw = _prompt(f"{label} ({hint}/Y/N): ").lower()
+        if raw in ("", hint):
+            return current
+        if raw in ("y", "yes"):
+            return True
+        if raw in ("n", "no"):
+            return False
+        print("  ! answer y or n")
+    raise _MenuBack()
+
+
+def _valid_ipv4_or_empty(value: str) -> bool:
+    if value == "":
+        return True
+    try:
+        ipaddress.IPv4Address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
+    cfg = store.cfg  # identity preserved across reset()
+    print("=" * 64)
+    print("AutoJB4 Python PoC - interactive menu (runs on this PC, no ESP)")
+    print(f"Config file: {store.path} (saved automatically)")
+    print("=" * 64)
+
+    # -- reusable actions ---------------------------------------------------
+    def save_and_report(what: str) -> None:
+        store.save()
+        print(f"  [saved] {what}")
+
+    def act_discover() -> None:
+        print("Discovering PS4 (UDP 987 broadcast, 5s)...")
+        found = discover(timeout=5.0)
+        if not found:
+            print("  ! No PS4 answered. Check PS4 is on/same LAN, then try again.")
+            return
+        for i, msg in enumerate(found, 1):
+            ip = msg.addr.rsplit(":", 1)[0]
+            print(f"  {i}. {msg.host_name or '(unknown)'}  {ip}  status={msg.status_code} "
+                  f"running-app={msg.running_app_titleid or '-'}")
+        chosen = found[0]
+        if len(found) > 1:
+            pick = _prompt(f"Select PS4 number [1]: ")
+            if pick.isdigit() and 1 <= int(pick) <= len(found):
+                chosen = found[int(pick) - 1]
+        ip = chosen.addr.rsplit(":", 1)[0]
+        if cfg.ps4_ip != ip:
+            cfg.paired = False
+        cfg.ps4_ip, cfg.ps4_name, cfg.ps4_host_id = ip, chosen.host_name, chosen.host_id
+        save_and_report(f"PS4 {chosen.host_name or ip} at {ip}")
+
+    def ensure_ip() -> str:
+        if not cfg.ps4_ip:
+            print("No PS4 IP saved yet - discovering first:")
+            act_discover()
+        if not cfg.ps4_ip:
+            ip = _ask("Enter PS4 IP manually")
+            if not _valid_ipv4_or_empty(ip) or not ip:
+                raise PocError("valid PS4 IPv4 address required")
+            cfg.ps4_ip = ip
+            save_and_report(f"PS4 IP {ip}")
+        return cfg.ps4_ip
+
+    def act_credential_setup() -> None:
+        while True:
+            print("\n-- Credential setup --")
+            print(f"  current: {mask_secret(cfg.credential)}")
+            print("  1. Paste 64-char hex user-credential")
+            print("  2. Decimal Account ID (auto-hashes to SHA-256)")
+            print("  3. Capture via MiM (PS4 Second Screen app, UDP 987, 60s)")
+            print("  0. Back")
+            choice = _prompt("Select: ")
+            if choice == "1":
+                cred = _prompt("Paste 64-char hex credential: ")
+                if re.fullmatch(r"[0-9a-fA-F]{64}", cred):
+                    cfg.credential = cred.lower()
+                    cfg.paired = False
+                    save_and_report("credential")
+                else:
+                    print("  ! Must be exactly 64 hex characters.")
+            elif choice == "2":
+                dec = _prompt("Enter decimal Account ID: ")
+                try:
+                    cfg.credential = derive_credential(dec)
+                    cfg.paired = False
+                    save_and_report(f"credential derived from decimal ID ({mask_secret(cfg.credential)})")
+                except PocError as exc:
+                    print(f"  ! {exc}")
+            elif choice == "3":
+                cred = capture_credential(timeout=60.0)
+                if cred:
+                    cfg.credential = cred
+                    cfg.paired = False
+                    save_and_report("captured credential")
+                else:
+                    print("  ! Capture timed out.")
+            elif choice in ("0", ""):
+                return
+            else:
+                print("  ! Unknown choice.")
+
+    def ensure_credential() -> str:
+        if not cfg.credential:
+            print("No credential saved yet - opening credential setup:")
+            act_credential_setup()
+        if not cfg.credential:
+            raise PocError("credential required (menu 3)")
+        return cfg.credential
+
+    def run_action(label: str, **overrides) -> None:
+        ip = ensure_ip()
+        cred = ensure_credential()
+        ns = cfg_to_args(cfg, **overrides)
+        print(f"{label} -> PS4 at {ip} ...")
+        rc = run_one_shot(ns, ip, TCP_PORT, cred, public_key_pem)
+        # Login succeeded (used_pin is set before any action runs).
+        cfg.paired = True
+        if getattr(ns, "used_pin", ""):
+            cfg.pin = ns.used_pin
+        save_and_report("pairing state" + (" + PIN" if getattr(ns, "used_pin", "") else ""))
+        print(f"  [done] {label} (exit={rc})" if rc == 0 else f"  ! {label} finished with exit={rc}")
+
+    def start_servers_from_cfg():
+        host_ip = cfg.host_ip or lan_ip_towards(cfg.ps4_ip or cfg.upstream or "1.1.1.1")
+        state = PocState(host_ip=host_ip, redirect_domains=cfg.redirect_domains,
+                         redirect_target=cfg.redirect_target, upstream=cfg.upstream)
+        print(f"PC LAN IP for PS4 DNS/redirect: {host_ip} "
+              "(set PS4 Primary+Secondary DNS to this IP)")
+        servers = []
+        if cfg.http_port:
+            servers.append(_start_http(state, "0.0.0.0", cfg.http_port, use_tls=False))
+        if cfg.https_port:
+            servers.append(start_https_server(state, "0.0.0.0", cfg.https_port))
+        return state, servers
+
+    def stop_servers(servers) -> None:
+        for srv in servers:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+
+    def act_dns_foreground() -> None:
+        state, servers = start_servers_from_cfg()
+        try:
+            if cfg.dns_enabled:
+                print("DNS server running in foreground - Ctrl+C returns to menu.")
+                run_dns_server(state, "0.0.0.0", cfg.dns_port)
+            else:
+                print("DNS disabled in settings; HTTP/HTTPS servers running. "
+                      "Press Enter to stop them.")
+                _prompt("")
+        finally:
+            stop_servers(servers)
+        print(f"  DNS stats: {state.stats()}")
+
+    def act_watch() -> None:
+        cred = ensure_credential()
+        state, servers = start_servers_from_cfg()
+        dns_thread = None
+        stop = threading.Event()
+        try:
+            if cfg.dns_enabled:
+                dns_thread = threading.Thread(
+                    target=run_dns_server, args=(state, "0.0.0.0", cfg.dns_port, stop),
+                    daemon=True)
+                dns_thread.start()
+                for _ in range(20):
+                    if state.dns_port:
+                        break
+                    time.sleep(0.05)
+            ns = cfg_to_args(cfg)
+            run_watch(ns, cred, public_key_pem, store)
+        finally:
+            stop.set()
+            stop_servers(servers)
+        print(f"  DNS stats: {state.stats()}")
+
+    def act_settings() -> None:
+        while True:
+            print("\n-- Settings (saved automatically) --")
+            print(f"  1. Launch mode          [{cfg.launch_mode}]")
+            print(f"  2. Title ID             [{cfg.title_id}]")
+            print(f"  3. Remote macro         [{cfg.rc_macro}]")
+            print(f"  4. Remote key delay ms  [{cfg.rc_key_delay_ms}]")
+            print(f"  5. Press PS after ms    [{cfg.press_ps_after_ms or 'off'}]")
+            print(f"  6. PS4 passcode         [{'*' * len(cfg.passcode) if cfg.passcode else '(not set)'}]")
+            print(f"  7. DNS                  [enabled={cfg.dns_enabled} target={cfg.redirect_target} "
+                  f"domains={cfg.redirect_domains} upstream={cfg.upstream}]")
+            print(f"  8. Server ports         [dns={cfg.dns_port} http={cfg.http_port or 'off'} "
+                  f"https={cfg.https_port or 'off'}]")
+            print(f"  9. PC host IP override  [{cfg.host_ip or 'auto-detect'}]")
+            print("  0. Back")
+            choice = _prompt("Select: ")
+            if choice == "1":
+                pick = _prompt("Launch mode: 1=User's Guide macro, 2=startTitle [1]: ")
+                cfg.launch_mode = "start_title" if pick == "2" else "users_guide"
+                save_and_report("launch mode")
+            elif choice == "2":
+                cfg.title_id = _ask("Title ID", cfg.title_id).strip().upper() or cfg.title_id
+                save_and_report("title ID")
+            elif choice == "3":
+                macro = _ask("Remote macro", cfg.rc_macro)
+                try:
+                    parse_remote_macro(macro)
+                    cfg.rc_macro = macro
+                    save_and_report("remote macro")
+                except PocError as exc:
+                    print(f"  ! invalid macro ({exc}); unchanged")
+            elif choice == "4":
+                cfg.rc_key_delay_ms = _ask_int("Remote key delay ms", cfg.rc_key_delay_ms, 0, 5000)
+                save_and_report("key delay")
+            elif choice == "5":
+                cfg.press_ps_after_ms = _ask_int(
+                    "Press PS after launch (ms, 0=off)", cfg.press_ps_after_ms, 0, 120000)
+                save_and_report("press-PS delay")
+            elif choice == "6":
+                raw = _prompt("PS4 passcode (4 digits, 'clear' to remove, blank=keep): ")
+                if raw.lower() == "clear":
+                    cfg.passcode = ""
+                    save_and_report("passcode cleared")
+                elif raw:
+                    if re.fullmatch(r"\d{4}", raw):
+                        cfg.passcode = raw
+                        save_and_report("passcode")
+                    else:
+                        print("  ! Passcode must be exactly 4 digits.")
+            elif choice == "7":
+                cfg.dns_enabled = _ask_bool("DNS redirect server enabled?", cfg.dns_enabled)
+                cfg.redirect_target = _ask("Redirect target (URL/IP)", cfg.redirect_target)
+                cfg.redirect_domains = _ask("Redirect domains (comma-separated)", cfg.redirect_domains)
+                cfg.upstream = _ask("Upstream DNS", cfg.upstream)
+                save_and_report("DNS settings")
+            elif choice == "8":
+                cfg.dns_port = _ask_int("DNS UDP port", cfg.dns_port, 1, 65535)
+                cfg.http_port = _ask_int("HTTP port (0=off)", cfg.http_port, 0, 65535)
+                cfg.https_port = _ask_int("HTTPS port (0=off)", cfg.https_port, 0, 65535)
+                save_and_report("server ports")
+            elif choice == "9":
+                value = _ask("PC host IP override (blank=auto-detect)", cfg.host_ip)
+                if _valid_ipv4_or_empty(value):
+                    cfg.host_ip = value
+                    save_and_report("host IP override")
+                else:
+                    print("  ! Not a valid IPv4 address; unchanged.")
+            elif choice in ("0", ""):
+                return
+            else:
+                print("  ! Unknown choice.")
+
+    def act_show_config() -> None:
+        print("\n-- Saved configuration --")
+        print(f"  config file : {store.path}")
+        print(f"  PS4 IP      : {cfg.ps4_ip or '(not set)'}  name={cfg.ps4_name or '-'}")
+        print(f"  credential  : {mask_secret(cfg.credential)}")
+        print(f"  PIN         : {'*' * len(cfg.pin) if cfg.pin else '(not set)'}")
+        print(f"  passcode    : {'*' * len(cfg.passcode) if cfg.passcode else '(not set)'}")
+        print(f"  paired      : {cfg.paired}")
+        print(f"  launch      : mode={cfg.launch_mode} title={cfg.title_id} macro={cfg.rc_macro}")
+        print(f"  key delay   : {cfg.rc_key_delay_ms} ms | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
+        print(f"  DNS         : enabled={cfg.dns_enabled} port={cfg.dns_port} upstream={cfg.upstream}")
+        print(f"  redirect    : {cfg.redirect_domains} -> {cfg.redirect_target}")
+        print(f"  servers     : http={cfg.http_port or 'off'} https={cfg.https_port or 'off'} "
+              f"host-ip={cfg.host_ip or 'auto'}")
+
+    def act_erase() -> None:
+        if _ask_bool("Erase ALL saved data (IP, credential, PIN, settings)?", False):
+            store.reset()
+            print("  [saved] configuration cleared to defaults (file removed)")
+
+    # -- main menu loop -------------------------------------------------------
+    while True:
+        paired_txt = "paired" if cfg.paired else "not paired"
+        print("\n" + "-" * 64)
+        print(f"PS4: {cfg.ps4_ip or '(not set)'} | credential: "
+              f"{'set' if cfg.credential else 'not set'} | {paired_txt} | mode: {cfg.launch_mode}")
+        print("  1. Discover PS4 (UDP 987)          8. PS4 standby")
+        print("  2. Set PS4 IP manually             9. Wake PS4 (Rest Mode)")
+        print("  3. Credential setup                10. DNS/HTTP/HTTPS servers")
+        print("  4. Pair / test login               11. Watch (auto-trigger)")
+        print("  5. Launch User's Guide now         12. Settings")
+        print("  6. Launch by Title ID              13. Show saved config")
+        print("  7. Send single remote key          14. Erase saved data")
+        print("  0. Exit")
+        try:
+            choice = _prompt("Select [0-14]: ")
+        except _MenuBack:
+            print("\nBye.")
+            return 0
+        if choice in ("0", "exit", "quit", ""):
+            print("Bye.")
+            return 0
+        try:
+            if choice == "1":
+                act_discover()
+            elif choice == "2":
+                ip = _ask("PS4 IP", cfg.ps4_ip)
+                if _valid_ipv4_or_empty(ip) and ip:
+                    if cfg.ps4_ip != ip:
+                        cfg.paired = False
+                    cfg.ps4_ip = ip
+                    save_and_report(f"PS4 IP {ip}")
+                else:
+                    print("  ! Not a valid IPv4 address.")
+            elif choice == "3":
+                act_credential_setup()
+            elif choice == "4":
+                run_action("Pair/test login", launch_guide=False, macro="", boot_title="")
+            elif choice == "5":
+                run_action("Launch User's Guide",
+                           launch_guide=True, macro=cfg.rc_macro, boot_title="")
+            elif choice == "6":
+                title = _ask("Title ID", cfg.title_id).strip().upper() or cfg.title_id
+                cfg.title_id = title
+                run_action(f"Launch title {title}",
+                           launch_guide=False, macro="", boot_title=title)
+            elif choice == "7":
+                keys = ", ".join(sorted(REMOTE_OPS))
+                key = _prompt(f"Remote key ({keys}): ").lower()
+                if key in REMOTE_OPS:
+                    run_action(f"Send key '{key}'", launch_guide=False, macro="",
+                               boot_title="", key=key)
+                else:
+                    print(f"  ! Unknown key {key!r}")
+            elif choice == "8":
+                run_action("PS4 standby", launch_guide=False, macro="",
+                           boot_title="", standby=True)
+            elif choice == "9":
+                ip = ensure_ip()
+                cred = ensure_credential()
+                send_wakeup(ip, cred)
+                print(f"  [done] WAKEUP sent to {ip}")
+            elif choice == "10":
+                act_dns_foreground()
+            elif choice == "11":
+                act_watch()
+            elif choice == "12":
+                act_settings()
+            elif choice == "13":
+                act_show_config()
+            elif choice == "14":
+                act_erase()
+            else:
+                print("  ! Unknown choice - enter a number 0-14.")
+        except _MenuBack:
+            continue
+        except PocError as exc:
+            print(f"  ! Error: {exc}")
+        except KeyboardInterrupt:
+            print("\n  (interrupted - back to menu)")
+            continue
+        except OSError as exc:
+            print(f"  ! Network/OS error: {exc}")
 
 
 # --------------------------------------------------------------------------
@@ -1066,6 +1608,32 @@ def run_loopback_test() -> int:
     sony_pub = serialization.load_pem_public_key(SONY_PUBLIC_KEY_PEM)
     assert sony_pub.key_size == 2048
     log("Sony RSA public key OK (2048-bit)")
+
+    # --- persistent config store (firmware NVS equivalent) ---
+    with tempfile.TemporaryDirectory() as td:
+        cfg_path = Path(td) / "autojb4_poc.json"
+        store = PocConfigStore(cfg_path)
+        assert store.cfg.rc_macro == DEFAULT_MACRO and store.cfg.title_id == BROWSER_TITLE_ID
+        assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
+        store.cfg.ps4_ip = "192.0.2.99"
+        store.cfg.ps4_name = "Mock-PS4"
+        store.cfg.credential = "c" * 64
+        store.cfg.pin = "12345678"
+        store.cfg.paired = True
+        store.save()
+        assert cfg_path.exists()
+        store2 = PocConfigStore(cfg_path)
+        assert store2.cfg.ps4_ip == "192.0.2.99" and store2.cfg.credential == "c" * 64
+        assert store2.cfg.pin == "12345678" and store2.cfg.paired
+        ns = cfg_to_args(store2.cfg)
+        assert ns.ps4_ip == "192.0.2.99" and ns.launch_guide and ns.macro == DEFAULT_MACRO
+        assert ns.used_pin == ""
+        ns2 = cfg_to_args(store2.cfg, launch_guide=False, macro="", boot_title="NPXS20102")
+        assert ns2.boot_title == "NPXS20102"
+        assert mask_secret("c" * 64).startswith("cccccccc...") and mask_secret("") == "(not set)"
+        store2.reset()
+        assert not cfg_path.exists() and store2.cfg.ps4_ip == "" and not store2.cfg.credential
+    log("config store save/load/reset OK")
 
     # --- TCP 997 session against mock_ps4.handle_tcp_client ---
     priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -1230,6 +1798,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="AutoJB4 Python PoC — PS4 auto-jailbreak trigger running on a PC (no ESP hardware).",
         epilog=(
             "Examples:\n"
+            "  %(prog)s                        (no arguments: interactive menu)\n"
+            "  %(prog)s --interactive\n"
             "  %(prog)s --discover\n"
             "  %(prog)s --ps4-ip 192.168.1.50 --decimal-account-id 8812345678901234 --launch-guide\n"
             "  %(prog)s --ps4-ip 192.168.1.50 --credential <64hex> --pin 12345678 --launch-guide\n"
@@ -1265,17 +1835,24 @@ def build_parser() -> argparse.ArgumentParser:
                    help="daemon: auto-trigger once per PS4 boot/wake (latched)")
     p.add_argument("--poll-interval-s", type=float, default=2.0)
     p.add_argument("--dns-server", action="store_true", help="run the UDP 53 redirect/blocklist DNS server")
-    p.add_argument("--dns-port", type=int, default=53)
+    p.add_argument("--dns-port", type=int, default=0, help="DNS UDP port (default: saved config, else 53)")
     p.add_argument("--dns-bind-ip", default="0.0.0.0")
     p.add_argument("--host-ip", default="", help="LAN IP of this PC (PS4 DNS target and redirect A record)")
-    p.add_argument("--redirect-target", default=DEFAULT_REDIRECT_TARGET,
-                   help="exploit host URL/IP for manuals.* (default: Entry4)")
-    p.add_argument("--redirect-domains", default=DEFAULT_REDIRECT_DOMAINS)
-    p.add_argument("--upstream", default="1.1.1.1", help="upstream DNS for forwarded queries")
+    p.add_argument("--redirect-target", default="",
+                   help="exploit host URL/IP for manuals.* (default: saved config, else Entry4)")
+    p.add_argument("--redirect-domains", default="",
+                   help="redirect domains, comma-separated (default: saved config)")
+    p.add_argument("--upstream", default="",
+                   help="upstream DNS for forwarded queries (default: saved config, else 1.1.1.1)")
     p.add_argument("--http-port", type=int, default=0, help="status/redirect HTTP port (0=off, e.g. 80)")
     p.add_argument("--https-port", type=int, default=0, help="redirect HTTPS port (0=off, e.g. 443)")
     p.add_argument("--public-key-file", default="",
                    help="override RSA public key PEM (loopback/mock tests ONLY — never for a real PS4)")
+    p.add_argument("--interactive", action="store_true",
+                   help="numbered interactive menu (also the default with no arguments)")
+    p.add_argument("--config", default="",
+                   help="config file path (default: poc/autojb4_poc.json next to this script; "
+                        "or env AUTOJB4_POC_CONFIG)")
     p.add_argument("--loopback-test", action="store_true",
                    help="verify the client against the repo mock PS4 on 127.0.0.1 (no PS4 needed)")
     return p
@@ -1292,21 +1869,70 @@ def main(argv: list[str] | None = None) -> int:
         public_key_pem = Path(args.public_key_file).read_bytes()
         log("WARNING: RSA public key override active (test mode only)")
 
+    store = PocConfigStore(args.config or default_config_path())
+    cfg = store.cfg
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # "--config <path>" alone still counts as "no mode selected" -> menu.
+    _stripped = []
+    _skip_next = False
+    for _tok in raw_argv:
+        if _skip_next:
+            _skip_next = False
+            continue
+        if _tok == "--config":
+            _skip_next = True
+            continue
+        if _tok.startswith("--config="):
+            continue
+        _stripped.append(_tok)
+    if args.interactive or not _stripped:
+        return run_interactive(store, public_key_pem)
+
+    # CLI flags override the saved config; the saved config fills the gaps,
+    # so repeat runs need no --ps4-ip/--credential/--pin arguments.
+    _explicit_ip = bool(args.ps4_ip)
+    if not args.ps4_ip and cfg.ps4_ip:
+        args.ps4_ip = cfg.ps4_ip
+    if not args.pin and cfg.pin:
+        args.pin = cfg.pin
+    if not args.passcode and cfg.passcode:
+        args.passcode = cfg.passcode
+    args.redirect_target = args.redirect_target or cfg.redirect_target
+    args.redirect_domains = args.redirect_domains or cfg.redirect_domains
+    args.upstream = args.upstream or cfg.upstream
+    if not args.dns_port:
+        args.dns_port = cfg.dns_port
+    if args.dns_server or args.watch:
+        if not args.http_port:
+            args.http_port = cfg.http_port
+        if not args.https_port:
+            args.https_port = cfg.https_port
+
     try:
         if args.capture_credential:
             cred = capture_credential(timeout=args.capture_timeout)
             if cred:
                 print(cred)
+                cfg.credential = cred
+                cfg.paired = False
+                store.save()
+                log(f"saved credential to {store.path}")
                 return 0
             log("capture timed out without a credential")
             return 3
 
-        credential = resolve_credential(args)
+        credential = resolve_credential(args, saved_credential=cfg.credential)
+        if credential and credential != cfg.credential:
+            cfg.credential = credential
+            cfg.paired = False
+            store.save()
+            log(f"saved credential to {store.path}")
 
         if args.wake:
             if not credential:
-                raise PocError("--wake needs --credential or --decimal-account-id")
-            ip, _port = pick_ps4_ip(args)
+                raise PocError("--wake needs --credential or --decimal-account-id "
+                               "(saved config is also accepted)")
+            ip, _port = pick_ps4_ip(args, store)
             send_wakeup(ip, credential)
             log(f"WAKEUP sent to {ip}")
             return 0
@@ -1315,7 +1941,7 @@ def main(argv: list[str] | None = None) -> int:
         dns_thread: threading.Thread | None = None
         state: PocState | None = None
         if args.dns_server or args.http_port or args.https_port:
-            host_ip = args.host_ip or (lan_ip_towards(args.ps4_ip)
+            host_ip = args.host_ip or cfg.host_ip or (lan_ip_towards(args.ps4_ip)
                                        if args.ps4_ip else lan_ip_towards("1.1.1.1"))
             state = PocState(host_ip=host_ip, redirect_domains=args.redirect_domains,
                              redirect_target=args.redirect_target, upstream=args.upstream)
@@ -1338,7 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.watch:
             if not credential:
                 raise PocError("--watch needs --credential or --decimal-account-id")
-            return run_watch(args, credential, public_key_pem)
+            return run_watch(args, credential, public_key_pem, store)
 
         if args.dns_server and not (args.launch_guide or args.macro or args.key
                                     or args.boot_title or args.standby):
@@ -1353,9 +1979,9 @@ def main(argv: list[str] | None = None) -> int:
                     log(f"DNS stats: {state.stats()}")
                 return 0
 
-        if args.discover and not args.ps4_ip and not (
+        if args.discover and not (
                 args.launch_guide or args.macro or args.key or args.boot_title or args.standby):
-            found = discover(target_ip=args.ps4_ip or "255.255.255.255",
+            found = discover(target_ip=args.ps4_ip if _explicit_ip else "255.255.255.255",
                              timeout=args.discover_timeout)
             if not found:
                 log("no PS4 responded on UDP 987")
@@ -1365,13 +1991,29 @@ def main(argv: list[str] | None = None) -> int:
                     f"status={msg.status_code} {msg.status_text} "
                     f"running-app={msg.running_app_titleid or '-'} "
                     f"system-version={msg.system_version}")
+            first_ip = found[0].addr.rsplit(":", 1)[0]
+            if cfg.ps4_ip != first_ip:
+                cfg.paired = False
+            cfg.ps4_ip = first_ip
+            cfg.ps4_name = found[0].host_name
+            cfg.ps4_host_id = found[0].host_id
+            store.save()
+            log(f"saved PS4 {found[0].host_name or first_ip} ({first_ip}) to {store.path}")
             return 0
 
         if not credential:
             raise PocError("one-shot session needs --credential or --decimal-account-id "
-                           "(or use --discover / --capture-credential first)")
-        ip, port = pick_ps4_ip(args) if not args.ps4_ip else (args.ps4_ip, args.ps4_port)
-        return run_one_shot(args, ip, port, credential, public_key_pem)
+                           "(saved config is also accepted; or run with no arguments "
+                           "for the interactive menu)")
+        ip, port = pick_ps4_ip(args, store) if not args.ps4_ip else (args.ps4_ip, args.ps4_port)
+        rc = run_one_shot(args, ip, port, credential, public_key_pem)
+        # Login succeeded inside run_one_shot: persist pairing like the firmware.
+        cfg.ps4_ip = ip
+        cfg.paired = True
+        if getattr(args, "used_pin", ""):
+            cfg.pin = args.used_pin
+        store.save()
+        return rc
 
     except PocError as exc:
         log(f"error: {exc}")

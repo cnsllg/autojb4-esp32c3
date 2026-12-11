@@ -5,6 +5,9 @@ CMakeCache.txt
 cmake_install.cmake
 compile_commands.json
 
+# PoC local runtime config (holds credential/PIN - never commit)
+poc/autojb4_poc.json
+
 # ESP-IDF generated files
 sdkconfig
 sdkconfig.old

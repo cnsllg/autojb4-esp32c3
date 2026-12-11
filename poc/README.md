@@ -33,6 +33,36 @@ boot / Rest-Mode wake (latched, like the firmware FSM).
 - Ports 53 / 80 / 443 must be free (stop IIS or other services using them,
   or pick alternate `--dns-port` / `--http-port` / `--https-port` values)
 
+## Interactive mode (recommended — no manual arguments)
+
+Run with no arguments (or `--interactive`) to get a numbered menu,
+mirroring how the firmware setup portal works:
+
+```powershell
+python poc/autojb4_poc.py
+```
+
+```
+PS4: (not set) | credential: not set | not paired | mode: users_guide
+  1. Discover PS4 (UDP 987)          8. PS4 standby
+  2. Set PS4 IP manually             9. Wake PS4 (Rest Mode)
+  3. Credential setup                10. DNS/HTTP/HTTPS servers
+  4. Pair / test login               11. Watch (auto-trigger)
+  5. Launch User's Guide now         12. Settings
+  6. Launch by Title ID              13. Show saved config
+  7. Send single remote key          14. Erase saved data
+  0. Exit
+```
+
+Everything is **saved automatically** to `poc/autojb4_poc.json` (the PC
+equivalent of the firmware NVS store) the moment it happens — discovery
+results, manual IP, derived/captured/pasted credential, the PIN that
+paired successfully, pairing state, and every settings change. Repeat
+runs (interactive or CLI) then need no `--ps4-ip`/`--credential`/`--pin`
+arguments at all. Override the location with `--config <path>` or env
+`AUTOJB4_POC_CONFIG`. The file contains your credential/PIN in plain
+text: it is gitignored — treat it like a password.
+
 ## Verify without a PS4 (loopback test)
 
 ```powershell
@@ -83,6 +113,8 @@ Other one-shot actions: `--boot-title NPXS20102` (startTitle mode),
 ```powershell
 python poc/autojb4_poc.py --watch --credential <64HEX> --pin 12345678 `
   --dns-server --http-port 80 --https-port 443
+# After the first interactive setup, plain `--watch` works too — IP,
+# credential, PIN and ports are loaded from the saved config.
 ```
 
 Then configure the PS4 once (same as for the firmware):
