@@ -1289,7 +1289,10 @@ class PocConfig:
     rc_key_delay_ms: int = 80
     press_ps_after_ms: int = 0  # 0 = off
     use_boot2: bool = False  # startTitle2 (Boot2) instead of Boot for title launches
-    watch_direct_browser: bool = True  # watch opens browser via startTitle, macro fallback
+    # Watch opens browser via startTitle first (macro fallback). Default OFF:
+    # on FW 11.00 Boot2 returns OK but does not foreground the browser app;
+    # the User's Guide macro is the proven path there. Keep as an opt-in.
+    watch_direct_browser: bool = False
     poll_interval_s: float = 2.0
     dns_enabled: bool = True
     dns_port: int = 53
@@ -1865,7 +1868,7 @@ def run_loopback_test() -> int:
         assert store.cfg.rc_macro == DEFAULT_MACRO and store.cfg.title_id == BROWSER_TITLE_ID
         assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
         assert store.cfg.system_companion is True  # firmware default (info 0x0200)
-        assert store.cfg.watch_direct_browser is True and store.cfg.use_boot2 is False
+        assert store.cfg.watch_direct_browser is False and store.cfg.use_boot2 is False
         store.cfg.ps4_ip = "192.0.2.99"
         store.cfg.ps4_name = "Mock-PS4"
         store.cfg.credential = "c" * 64

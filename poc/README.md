@@ -126,10 +126,11 @@ Then configure the PS4 once (same as for the firmware):
 - Keep the PC on, awake, with a stable LAN IP (DHCP reservation recommended)
 
 Now turning the PS4 on (or waking it from Rest Mode) triggers the launch
-automatically. Watch first tries to open the browser **directly** via
-startTitle `NPXS20102` (no blind XMB menu clicks; toggle in
-Settings → 11, Boot2 variant in Settings → 12) and falls back to the
-User's Guide macro if the direct Boot is rejected.
+automatically via the User's Guide macro. Watch can optionally try opening
+the browser **directly** via startTitle `NPXS20102` first (Settings → 11,
+Boot2 variant in Settings → 12; macro fallback if Boot is rejected) — note
+direct Boot returns OK but does not foreground the browser on FW 11.00, so
+the macro is the default there.
 `manuals.playstation.net/.com` resolves to this PC, the
 HTTPS server redirects the browser to your exploit host (default `https://cnsllg.github.io/psx`),
 and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
