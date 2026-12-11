@@ -22,8 +22,10 @@ whole client against the repo's mock PS4 on 127.0.0.1 (no PS4 needed).
 from __future__ import annotations
 
 import argparse
+import ftplib
 import hashlib
 import http.client
+import io
 import importlib.util
 import ipaddress
 import json
@@ -467,6 +469,66 @@ def capture_credential(timeout: float = 60.0, port: int = DDP_PORT,
     finally:
         sock.close()
     return None
+
+
+def parse_account_dat(data: bytes, username_raw: bytes = b"") -> dict:
+    """Parse a PS4 /user/home/<id>/np/account.dat profile record.
+
+    Layout (verified on a VueUser backup-restored profile):
+      0x08  account ID (8 bytes, local ID)
+      0x10  user-credential (64 lowercase hex chars, ASCII)
+    The credential stored here is the one the Second Screen service
+    actually looks up — for restored-backup profiles it is NOT derived
+    from the local account ID.
+    """
+    if len(data) < 0x50:
+        raise PocError(f"account.dat too small ({len(data)} bytes)")
+    cred = data[0x10:0x50].decode("ascii", "ignore").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", cred):
+        raise PocError("account.dat credential field is not 64 hex characters")
+    return {
+        "account_id_hex": data[0x08:0x10].hex(),
+        "credential": cred,
+        "username": username_raw.split(b"\x00")[0].decode("utf-8", "ignore"),
+    }
+
+
+def fetch_ps4_account_credentials(ip: str, port: int = 2121) -> list[dict]:
+    """Read each local user's credential from the PS4 via GoldHEN FTP (ftpsrv).
+
+    Read-only: lists /user/home/<id>, downloads username.dat and
+    np/account.dat per user. Requires the GoldHEN FTP server on the PS4
+    (anonymous login, default port 2121). token.dat is never read.
+    """
+    ftp = ftplib.FTP()
+    try:
+        ftp.connect(ip, port, timeout=10)
+        ftp.login("anonymous", "anonymous@")
+    except (OSError, ftplib.FTP.error_perm) as exc:
+        raise PocError(
+            f"cannot connect to GoldHEN FTP at {ip}:{port} ({exc}) — "
+            "is ftpsrv running on the PS4?") from exc
+    try:
+        users = []
+        for name, facts in ftp.mlsd("/user/home"):
+            if facts.get("type") != "dir" or name in (".", ".."):
+                continue
+            try:
+                ubuf = io.BytesIO()
+                ftp.retrbinary(f"RETR /user/home/{name}/username.dat", ubuf.write)
+                abuf = io.BytesIO()
+                ftp.retrbinary(f"RETR /user/home/{name}/np/account.dat", abuf.write)
+                info = parse_account_dat(abuf.getvalue(), ubuf.getvalue())
+            except Exception:
+                continue
+            info["user_dir"] = name
+            users.append(info)
+        return users
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -1407,6 +1469,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             print("  1. Paste 64-char hex user-credential")
             print("  2. Decimal Account ID (auto-hashes to SHA-256)")
             print("  3. Capture via MiM (PS4 Second Screen app, UDP 987, 60s)")
+            print("  4. Import from PS4 account.dat via FTP (GoldHEN ftpsrv, port 2121)")
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
@@ -1433,6 +1496,26 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                     save_and_report("captured credential")
                 else:
                     print("  ! Capture timed out.")
+            elif choice == "4":
+                ip = cfg.ps4_ip or _ask("PS4 IP (GoldHEN FTP)")
+                print(f"Connecting to FTP at {ip}:2121 (anonymous, read-only)...")
+                users = fetch_ps4_account_credentials(ip)
+                if not users:
+                    print("  ! No np/account.dat found for any local user.")
+                else:
+                    for i, u in enumerate(users, 1):
+                        print(f"  {i}. {u['username'] or u['user_dir']} "
+                              f"(dir {u['user_dir']}, account {u['account_id_hex']}, "
+                              f"credential {mask_secret(u['credential'])})")
+                    chosen = users[0]
+                    if len(users) > 1:
+                        pick = _prompt(f"Select user number [1]: ")
+                        if pick.isdigit() and 1 <= int(pick) <= len(users):
+                            chosen = users[int(pick) - 1]
+                    cfg.credential = chosen["credential"]
+                    cfg.paired = False
+                    save_and_report(
+                        f"credential imported from account.dat ({chosen['username'] or chosen['user_dir']})")
             elif choice in ("0", ""):
                 return
             else:
@@ -1882,6 +1965,16 @@ def run_loopback_test() -> int:
     cli.close()
     assert cap_result.get("cred") == "e" * 64, f"MiM capture failed: {cap_result}"
     log("MiM capture dummy loopback OK")
+
+    # --- account.dat parser (PS4 np profile record) ---
+    _fake = bytearray(224)
+    _fake[0x08:0x10] = bytes.fromhex("11" * 8)
+    _fake[0x10:0x50] = b"ab" * 32
+    _parsed = parse_account_dat(bytes(_fake), b"VueUser\x00\x00")
+    assert _parsed["credential"] == "ab" * 32
+    assert _parsed["account_id_hex"] == "1111111111111111"
+    assert _parsed["username"] == "VueUser"
+    log("account.dat parser OK")
 
     # --- DNS codec + server on loopback ---
     assert is_sony_blocked("fuk01.ps4.update.playstation.net")

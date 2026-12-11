@@ -130,6 +130,22 @@ automatically, `manuals.playstation.net/.com` resolves to this PC, the
 HTTPS server redirects the browser to your exploit host (default Entry4),
 and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
 
+## Troubleshooting
+
+- **Login fails with code 21 after a correct PIN:** the derived credential
+  does not match the credential stored in the PS4's user record. This happens
+  for restored-backup profiles (e.g. VueUser from a Vue system backup), whose
+  `np/account.dat` credential is tied to the donor console's online ID, not
+  derived from the local account ID. Fix: credential setup option **4**
+  imports the stored credential straight from the PS4 over GoldHEN FTP
+  (`/user/home/<id>/np/account.dat`, credential field at offset `0x10`), or
+  paste it manually via option 1. Chiaki pairing with the local account ID
+  still working does not imply the derived credential is correct — the sen
+  (Remote Play) and Second Screen protocols look up different identifiers.
+- **TCP 997 connection refused before pairing:** some PS4s only start the
+  pairing listener after a DDP WAKEUP/LAUNCH prep (now sent automatically).
+  Also exit any running app (e.g. Apollo) to the XMB home screen first.
+
 ## Limitations vs the ESP firmware
 
 - The PC must stay powered on and on the same LAN; OS sleep/hibernate stops it.
