@@ -98,9 +98,10 @@ python poc/autojb4_poc.py --capture-credential
 
 ```powershell
 python poc/autojb4_poc.py --ps4-ip <PS4_IP> --credential <64HEX> --launch-guide
-# First run: the PS4 shows an 8-digit PIN (Settings > Mobile App Connection
-# Settings > Add Device). The script prompts for it interactively, or pass
-# it directly: --pin 12345678
+# First run: the PS4 shows an 8-digit PIN (Settings > Remote Play Connection
+# Settings > Add Device — SystemCompanion is the firmware default). The script
+# prompts for it interactively, or pass it directly: --pin 12345678.
+# Use --no-system-companion only with a PIN from Mobile App Connection Settings.
 ```
 
 Other one-shot actions: `--boot-title NPXS20102` (startTitle mode),

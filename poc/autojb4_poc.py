@@ -384,6 +384,26 @@ def send_wakeup(ip: str, credential: str, verb: str = "WAKEUP") -> None:
         sock.close()
 
 
+def send_wake_and_launch(ip: str, credential: str) -> bool:
+    """WAKEUP+LAUNCH prep before TCP 997 — mirrors firmware send_wake_and_launch.
+
+    On some PS4s the TCP 997 pairing listener only starts after this prep
+    (the official app sends the same messages before connecting).
+    """
+    if not ip or not credential:
+        return False
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(build_ddp_command("WAKEUP", credential), (ip, DDP_PORT))
+        sock.sendto(build_ddp_command("LAUNCH", credential), (ip, DDP_PORT))
+    except OSError:
+        return False
+    finally:
+        sock.close()
+    time.sleep(0.15)
+    return True
+
+
 def capture_credential(timeout: float = 60.0, port: int = DDP_PORT) -> str | None:
     """MiM capture: listen on UDP 987 for the Second Screen app credentials."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -487,12 +507,25 @@ class Ps4Session:
 
     # -- handshake + login -------------------------------------------------
     def connect_and_login(self, ip: str, port: int, credential: str,
-                          pin: str = "", passcode: str = "") -> int:
+                          pin: str = "", passcode: str = "",
+                          system_companion: bool = True) -> int:
         self.used_pin = pin
         self.connected_at = time.monotonic()
+        def _connect_once() -> socket.socket:
+            sock = socket.create_connection((ip, port), timeout=5)
+            sock.settimeout(5)
+            return sock
+
         try:
-            self.sock = socket.create_connection((ip, port), timeout=5)
-            self.sock.settimeout(5)
+            send_wake_and_launch(ip, credential)  # firmware prep; opens 997 listener
+            try:
+                self.sock = _connect_once()
+            except ConnectionRefusedError:
+                # Listener may need a moment after the prep; trigger again + retry.
+                log(f"TCP {port} refused; re-sending WAKEUP/LAUNCH prep and retrying...")
+                send_wake_and_launch(ip, credential)
+                time.sleep(1.0)
+                self.sock = _connect_once()
             self.sock.sendall(build_client_hello())
             shello = self._recv_exact(36)
         except OSError as exc:
@@ -519,7 +552,12 @@ class Ps4Session:
         self.dec = cipher.decryptor()
 
         try:
-            self._send_encrypted(build_login(credential, pin=pin, passcode=passcode))
+            # Firmware default is SystemCompanion (info 0x0200, required for
+            # NPXS20102); 0x0201 is the Second Screen (mobile app) context.
+            # The PIN must come from the matching Add Device screen.
+            info_magic = 0x00000200 if system_companion else 0x00000201
+            self._send_encrypted(build_login(credential, pin=pin, passcode=passcode,
+                                             info_magic=info_magic))
             code = self.wait_for_result(PT_LOGIN_RESULT, timeout=10.0)
         except OSError as exc:
             raise PocError(f"Login exchange failed: {exc}") from exc
@@ -945,18 +983,23 @@ def start_https_server(state: PocState, host: str, port: int) -> ThreadingHTTPSe
 
 def login_with_pin_retry(args, ip: str, port: int, credential: str, public_key_pem: bytes) -> Ps4Session:
     session = Ps4Session(public_key_pem)
+    _companion = getattr(args, "system_companion", True)
     code = session.connect_and_login(ip, port, credential,
-                                     pin=args.pin or "", passcode=args.passcode or "")
+                                     pin=args.pin or "", passcode=args.passcode or "",
+                                     system_companion=_companion)
     log(f"login result {code}: {LOGIN_RESULTS.get(code, 'unknown')}")
     if code in (20, 23) and sys.stdin.isatty():
         session.close()
-        pin = input("[poc] Enter the 8-digit PIN shown on the PS4 "
-                    "(Settings > Mobile App Connection Settings > Add Device): ").strip()
+        _where = ("Settings > Remote Play Connection Settings > Add Device"
+                  if _companion else
+                  "Settings > Mobile App Connection Settings > Add Device")
+        pin = input(f"[poc] Enter the 8-digit PIN shown on the PS4 ({_where}): ").strip()
         if pin:
             args.pin = pin  # remember for later launches / watch re-triggers
             session = Ps4Session(public_key_pem)
             code = session.connect_and_login(ip, port, credential, pin=pin,
-                                             passcode=args.passcode or "")
+                                             passcode=args.passcode or "",
+                                             system_companion=_companion)
             log(f"login retry result {code}: {LOGIN_RESULTS.get(code, 'unknown')}")
     if code != 0:
         session.close()
@@ -1084,6 +1127,7 @@ class PocConfig:
     pin: str = ""
     passcode: str = ""
     paired: bool = False
+    system_companion: bool = True  # firmware default (info 0x0200, required for NPXS20102)
     launch_mode: str = "users_guide"  # "users_guide" | "start_title"
     title_id: str = BROWSER_TITLE_ID
     rc_macro: str = DEFAULT_MACRO
@@ -1175,6 +1219,7 @@ def cfg_to_args(cfg: PocConfig, **overrides) -> argparse.Namespace:
     ns = argparse.Namespace(
         ps4_ip=cfg.ps4_ip, ps4_port=TCP_PORT,
         pin=cfg.pin, passcode=cfg.passcode, used_pin="",
+        system_companion=cfg.system_companion,
         boot_title=cfg.title_id if cfg.launch_mode == "start_title" else "",
         boot2=False,
         launch_guide=cfg.launch_mode != "start_title",
@@ -1424,6 +1469,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             print(f"  8. Server ports         [dns={cfg.dns_port} http={cfg.http_port or 'off'} "
                   f"https={cfg.https_port or 'off'}]")
             print(f"  9. PC host IP override  [{cfg.host_ip or 'auto-detect'}]")
+            print(f" 10. SystemCompanion     [{'on (0x0200)' if cfg.system_companion else 'off (0x0201)'}]")
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
@@ -1477,6 +1523,13 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                     save_and_report("host IP override")
                 else:
                     print("  ! Not a valid IPv4 address; unchanged.")
+            elif choice == "10":
+                cfg.system_companion = _ask_bool(
+                    "Use SystemCompanion 0x0200 (PIN from Remote Play Add Device)? "
+                    "Off = 0x0201 (PIN from Mobile App Add Device)",
+                    cfg.system_companion)
+                cfg.paired = False
+                save_and_report("companion mode")
             elif choice in ("0", ""):
                 return
             else:
@@ -1490,6 +1543,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
         print(f"  PIN         : {'*' * len(cfg.pin) if cfg.pin else '(not set)'}")
         print(f"  passcode    : {'*' * len(cfg.passcode) if cfg.passcode else '(not set)'}")
         print(f"  paired      : {cfg.paired}")
+        print(f"  companion   : {'SystemCompanion 0x0200 (Remote Play PIN)' if cfg.system_companion else 'SecondScreen 0x0201 (Mobile App PIN)'}")
         print(f"  launch      : mode={cfg.launch_mode} title={cfg.title_id} macro={cfg.rc_macro}")
         print(f"  key delay   : {cfg.rc_key_delay_ms} ms | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
         print(f"  DNS         : enabled={cfg.dns_enabled} port={cfg.dns_port} upstream={cfg.upstream}")
@@ -1615,6 +1669,7 @@ def run_loopback_test() -> int:
         store = PocConfigStore(cfg_path)
         assert store.cfg.rc_macro == DEFAULT_MACRO and store.cfg.title_id == BROWSER_TITLE_ID
         assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
+        assert store.cfg.system_companion is True  # firmware default (info 0x0200)
         store.cfg.ps4_ip = "192.0.2.99"
         store.cfg.ps4_name = "Mock-PS4"
         store.cfg.credential = "c" * 64
@@ -1818,6 +1873,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decimal-account-id", default="", help="decimal Account ID; SHA-256 derived to credential")
     p.add_argument("--pin", default="", help="8-digit pairing PIN from the PS4")
     p.add_argument("--passcode", default="", help="optional 4-digit PS4 login passcode")
+    p.add_argument("--system-companion", dest="system_companion", action="store_true", default=None,
+                   help="SystemCompanion login info 0x0200, PIN from Remote Play Connection "
+                        "Settings > Add Device (firmware default)")
+    p.add_argument("--no-system-companion", dest="system_companion", action="store_false", default=None,
+                   help="Second Screen login info 0x0201, PIN from Mobile App Connection "
+                        "Settings > Add Device")
     p.add_argument("--launch-guide", action="store_true", help="navigate Settings > User's Guide via macro")
     p.add_argument("--macro", default="", help="RemoteControl macro spec, e.g. 'up,right*3,enter,wait:600,ps'")
     p.add_argument("--key", default="", help="send a single remote key, e.g. ps, enter, up")
@@ -1897,6 +1958,8 @@ def main(argv: list[str] | None = None) -> int:
         args.pin = cfg.pin
     if not args.passcode and cfg.passcode:
         args.passcode = cfg.passcode
+    if args.system_companion is None:
+        args.system_companion = cfg.system_companion
     args.redirect_target = args.redirect_target or cfg.redirect_target
     args.redirect_domains = args.redirect_domains or cfg.redirect_domains
     args.upstream = args.upstream or cfg.upstream
