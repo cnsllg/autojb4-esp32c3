@@ -22,6 +22,7 @@ whole client against the repo's mock PS4 on 127.0.0.1 (no PS4 needed).
 from __future__ import annotations
 
 import argparse
+import copy
 import ftplib
 import hashlib
 import http.client
@@ -1185,6 +1186,38 @@ def pick_ps4_ip(args, store=None) -> tuple[str, int]:
     return ip, first.host_request_port or args.ps4_port
 
 
+def _watch_launch_once(args, ip: str, port: int, credential: str,
+                       public_key_pem: bytes) -> int:
+    """One watch trigger.
+
+    Preferred path: open the browser directly via startTitle (NPXS20102)
+    — no blind XMB menu clicks, independent of firmware UI layout or
+    language. If the direct Boot is rejected, fall back to the
+    configured launch (User's Guide macro / start_title) on a fresh
+    login, so the proven macro path remains the safety net.
+    """
+    if getattr(args, "watch_direct_browser", False):
+        direct = copy.copy(args)
+        direct.boot_title = getattr(args, "boot_title", "") or BROWSER_TITLE_ID
+        direct.launch_guide = False
+        direct.macro = ""
+        direct.key = ""
+        direct.standby = False
+        log(f"watch: opening browser directly via startTitle {direct.boot_title} "
+            f"(boot2={getattr(direct, 'boot2', False)})...")
+        try:
+            rc = run_one_shot(direct, ip, port, credential, public_key_pem)
+        except PocError as exc:
+            log(f"direct browser open failed ({exc}); falling back to configured launch...")
+            rc = 4
+        args.used_pin = getattr(direct, "used_pin", "") or getattr(args, "used_pin", "")
+        if rc == 0:
+            log("direct browser open succeeded (no menu clicks)")
+            return 0
+        log("direct browser open rejected; falling back to configured launch (macro)...")
+    return run_one_shot(args, ip, port, credential, public_key_pem)
+
+
 def run_watch(args, credential: str, public_key_pem: bytes, store=None) -> int:
     """Latched auto-trigger: once per PS4 boot / Rest-Mode wake."""
     log("watch mode: polling PS4 discovery; will launch once per boot/wake (Ctrl+C to stop)")
@@ -1218,8 +1251,7 @@ def run_watch(args, credential: str, public_key_pem: bytes, store=None) -> int:
                 log(f"PS4 awake at {ip} (home screen) — triggering launch...")
                 latched = True  # latch even on failure, like the firmware FSM
                 try:
-                    # Reuse one-shot machinery on a shallow copy of args.
-                    run_one_shot(args, ip, port, credential, public_key_pem)
+                    _watch_launch_once(args, ip, port, credential, public_key_pem)
                     if store is not None:
                         store.cfg.paired = True
                         if getattr(args, "used_pin", ""):
@@ -1256,6 +1288,8 @@ class PocConfig:
     rc_macro: str = DEFAULT_MACRO
     rc_key_delay_ms: int = 80
     press_ps_after_ms: int = 0  # 0 = off
+    use_boot2: bool = False  # startTitle2 (Boot2) instead of Boot for title launches
+    watch_direct_browser: bool = True  # watch opens browser via startTitle, macro fallback
     poll_interval_s: float = 2.0
     dns_enabled: bool = True
     dns_port: int = 53
@@ -1344,7 +1378,8 @@ def cfg_to_args(cfg: PocConfig, **overrides) -> argparse.Namespace:
         pin=cfg.pin, passcode=cfg.passcode, used_pin="",
         system_companion=cfg.system_companion,
         boot_title=cfg.title_id if cfg.launch_mode == "start_title" else "",
-        boot2=False,
+        boot2=cfg.use_boot2,
+        watch_direct_browser=cfg.watch_direct_browser,
         launch_guide=cfg.launch_mode != "start_title",
         macro="" if cfg.launch_mode == "start_title" else cfg.rc_macro,
         key="", standby=False,
@@ -1614,6 +1649,8 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                   f"https={cfg.https_port or 'off'}]")
             print(f"  9. PC host IP override  [{cfg.host_ip or 'auto-detect'}]")
             print(f" 10. SystemCompanion     [{'on (0x0200)' if cfg.system_companion else 'off (0x0201)'}]")
+            print(f" 11. Watch direct browser [{cfg.watch_direct_browser}]")
+            print(f" 12. Boot2 (startTitle2)  [{cfg.use_boot2}]")
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
@@ -1674,6 +1711,16 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                     cfg.system_companion)
                 cfg.paired = False
                 save_and_report("companion mode")
+            elif choice == "11":
+                cfg.watch_direct_browser = _ask_bool(
+                    "Watch opens browser directly via startTitle NPXS20102 "
+                    "(no menu clicks, macro fallback on failure)?",
+                    cfg.watch_direct_browser)
+                save_and_report("watch direct browser")
+            elif choice == "12":
+                cfg.use_boot2 = _ask_bool("Use Boot2/startTitle2 packet for title launches?",
+                                          cfg.use_boot2)
+                save_and_report("Boot2 mode")
             elif choice in ("0", ""):
                 return
             else:
@@ -1688,6 +1735,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
         print(f"  passcode    : {'*' * len(cfg.passcode) if cfg.passcode else '(not set)'}")
         print(f"  paired      : {cfg.paired}")
         print(f"  companion   : {'SystemCompanion 0x0200 (Remote Play PIN)' if cfg.system_companion else 'SecondScreen 0x0201 (Mobile App PIN)'}")
+        print(f"  watch       : direct-browser={cfg.watch_direct_browser} boot2={cfg.use_boot2}")
         print(f"  launch      : mode={cfg.launch_mode} title={cfg.title_id} macro={cfg.rc_macro}")
         print(f"  key delay   : {cfg.rc_key_delay_ms} ms | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
         print(f"  DNS         : enabled={cfg.dns_enabled} port={cfg.dns_port} upstream={cfg.upstream}")
@@ -1817,6 +1865,7 @@ def run_loopback_test() -> int:
         assert store.cfg.rc_macro == DEFAULT_MACRO and store.cfg.title_id == BROWSER_TITLE_ID
         assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
         assert store.cfg.system_companion is True  # firmware default (info 0x0200)
+        assert store.cfg.watch_direct_browser is True and store.cfg.use_boot2 is False
         store.cfg.ps4_ip = "192.0.2.99"
         store.cfg.ps4_name = "Mock-PS4"
         store.cfg.credential = "c" * 64
@@ -1910,6 +1959,32 @@ def run_loopback_test() -> int:
     assert pins_seen == ["", "00000000", "12345678"], f"mock PIN sequence wrong: {events2}"
     assert ("Bye",) in events2
     log("same-connection PIN retry loopback OK")
+
+    # --- watch direct-browser launch (startTitle, no RemoteControl clicks) ---
+    events3: list = []
+    srv3 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv3.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv3.bind(("127.0.0.1", 0))
+    srv3.listen(1)
+    port3 = srv3.getsockname()[1]
+
+    def server_thread3():
+        conn, _ = srv3.accept()
+        mock.handle_tcp_client(conn, priv, required_pin="", log_events=events3)
+
+    t3 = threading.Thread(target=server_thread3, daemon=True)
+    t3.start()
+    _wcfg = PocConfig(credential="c" * 64, watch_direct_browser=True)
+    _wargs = cfg_to_args(_wcfg)
+    assert _wargs.boot_title == "" and _wargs.watch_direct_browser is True
+    _rc = _watch_launch_once(_wargs, "127.0.0.1", port3, "c" * 64, pub_pem)
+    assert _rc == 0, f"watch direct-browser launch failed rc={_rc}"
+    t3.join(timeout=10)
+    srv3.close()
+    assert ("Boot", BROWSER_TITLE_ID) in events3, f"direct Boot missing: {events3}"
+    assert not [e for e in events3 if e[0] == "RemoteControl"], \
+        f"direct launch must not send RemoteControl clicks: {events3}"
+    log("watch direct-browser loopback OK")
 
     # --- UDP 987 discovery against a mock responder ---
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
