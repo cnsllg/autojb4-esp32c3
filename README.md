@@ -95,7 +95,7 @@ Next, **pair AutoJB4 with the PS4**:
 
 In **2. Settings & Wi-Fi** and **3. DNS Server (UDP 53)** on `http://<ESP32C3_IP>/`:
 
-- **Launch Mode:** Keep **`User's Guide (RemoteControl)`** (default). AutoJB4 navigates **Settings → User's Guide** using the **Remote Macro** (`up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter`).
+- **Launch Mode:** Keep **`User's Guide (RemoteControl)`** (default). AutoJB4 navigates **Settings → User's Guide** using the **Remote Macro** (`up,right*10,left,enter,wait:600,up*10,enter,wait:400,enter`).
 - **DNS Server (UDP 53):** Keep **Enable DNS Forwarding & Redirect Server** and **Built-in Sony Update/Telemetry Blocklist** checked. By default, `manuals.playstation.net` and `manuals.playstation.com` redirect to `https://cnsllg.github.io/psx` (or enter a local exploit host's **LAN IPv4** in **Redirect Target** to resolve directly to that server).
 - **Auto-trigger:** Keep **Auto-trigger on PS4 boot/idle** and **Only auto-trigger on Standby/Offline → Boot transition** checked so AutoJB4 runs once every time the PS4 boots or wakes from Rest Mode.
 - **Auto-exit browser (optional):** Check **Press PS button after exploit / handshake** and keep **Wait for Entry4 /auto completion handshake** checked. AutoJB4 waits for Entry4 to signal completion (plus 0.5s), then presses **PS** to return to the home screen. *(If using a host without Entry4 handshake, uncheck **Wait for Entry4 /auto completion handshake** and set **Exploit Delay (ms)** instead.)*

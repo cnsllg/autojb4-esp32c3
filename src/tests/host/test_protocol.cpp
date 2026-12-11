@@ -150,8 +150,8 @@ void test_packets() {
 void test_macro() {
     std::vector<ps4::RemoteStep> steps;
     assert(ps4::parse_remote_macro(ps4::kDefaultUsersGuideMacro, steps));
-    // up (1) + right*10 (10) + left (1) + enter (1) + wait:600 (1) + up*3 (3) + enter (1) + wait:400 (1) + enter (1) = 20
-    assert(steps.size() == 20);
+    // up (1) + right*10 (10) + left (1) + enter (1) + wait:600 (1) + up*10 (10) + enter (1) + wait:400 (1) + enter (1) = 27
+    assert(steps.size() == 27);
     assert(!steps[0].is_wait && steps[0].op == ps4::RemoteOp::Up);
     assert(!steps[1].is_wait && steps[1].op == ps4::RemoteOp::Right);
     assert(!steps[10].is_wait && steps[10].op == ps4::RemoteOp::Right);
@@ -159,10 +159,10 @@ void test_macro() {
     assert(!steps[12].is_wait && steps[12].op == ps4::RemoteOp::Enter);
     assert(steps[13].is_wait && steps[13].wait_ms == 600);
     assert(!steps[14].is_wait && steps[14].op == ps4::RemoteOp::Up);
-    assert(!steps[16].is_wait && steps[16].op == ps4::RemoteOp::Up);
-    assert(!steps[17].is_wait && steps[17].op == ps4::RemoteOp::Enter);
-    assert(steps[18].is_wait && steps[18].wait_ms == 400);
-    assert(!steps[19].is_wait && steps[19].op == ps4::RemoteOp::Enter);
+    assert(!steps[23].is_wait && steps[23].op == ps4::RemoteOp::Up);
+    assert(!steps[24].is_wait && steps[24].op == ps4::RemoteOp::Enter);
+    assert(steps[25].is_wait && steps[25].wait_ms == 400);
+    assert(!steps[26].is_wait && steps[26].op == ps4::RemoteOp::Enter);
 
     assert(!ps4::parse_remote_macro("", steps));
     assert(!ps4::parse_remote_macro("up,bogus,enter", steps));

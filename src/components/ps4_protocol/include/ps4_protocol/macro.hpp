@@ -9,7 +9,7 @@
 namespace ps4 {
 
 inline constexpr const char* kDefaultUsersGuideMacro =
-    "up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter";
+    "up,right*10,left,enter,wait:600,up*10,enter,wait:400,enter";
 
 struct RemoteStep {
     bool is_wait = false;

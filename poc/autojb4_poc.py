@@ -72,7 +72,7 @@ DDP_PORT = 987
 TCP_PORT = 997
 DDP_VERSION = "00020020"
 BROWSER_TITLE_ID = "NPXS20102"
-DEFAULT_MACRO = "up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter"
+DEFAULT_MACRO = "up,right*10,left,enter,wait:600,up*10,enter,wait:400,enter"
 CLIENT_HELLO_MAGIC = 0x6F636370
 CLIENT_HELLO_VERSION = 0x00020000
 
@@ -1927,8 +1927,8 @@ def run_loopback_test() -> int:
     assert ("Bye",) in events, f"Bye event missing: {events}"
     assert ops.count(OP_OPEN_RC) == 1 and ops.count(OP_CLOSE_RC) == 1, f"RC open/close wrong: {ops}"
     assert ops.count(OP_RIGHT) == 10, f"right*10 wrong: {ops}"
-    assert ops.count(OP_UP) == 4 and ops.count(OP_LEFT) == 1 and ops.count(OP_ENTER) == 3, f"macro counts wrong: {ops}"
-    assert ops.count(OP_KEY_OFF) == 18, f"key_off count wrong: {ops}"
+    assert ops.count(OP_UP) == 11 and ops.count(OP_LEFT) == 1 and ops.count(OP_ENTER) == 3, f"macro counts wrong: {ops}"
+    assert ops.count(OP_KEY_OFF) == 25, f"key_off count wrong: {ops}"
     log(f"TCP 997 loopback session OK (events={events})")
 
     # --- same-connection PIN retry (mock requires a PIN) ---
