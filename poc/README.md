@@ -150,6 +150,12 @@ and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
 - **TCP 997 connection refused before pairing:** some PS4s only start the
   pairing listener after a DDP WAKEUP/LAUNCH prep (now sent automatically).
   Also exit any running app (e.g. Apollo) to the XMB home screen first.
+- **Exploit page stuck at "PS4 AppCache interface detected" (GitHub Pages):**
+  serve the sibling `../psx` project locally instead — set Redirect Target
+  to `https://<PC_LAN_IP>` (Settings → 7). The PoC auto-detects
+  `../psx/public` and serves it from its own HTTPS server after the
+  manuals redirect (do not run psx `host.py` at the same time; both want
+  port 443). Accept the self-signed cert warning on the PS4 once.
 
 ## Limitations vs the ESP firmware
 

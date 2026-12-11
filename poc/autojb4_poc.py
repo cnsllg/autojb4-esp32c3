@@ -30,6 +30,7 @@ import io
 import importlib.util
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import socket
@@ -43,7 +44,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -839,9 +840,25 @@ def lan_ip_towards(target_ip: str) -> str:
         sock.close()
 
 
+def resolve_exploit_root(value: str) -> Path | None:
+    """Static exploit root to serve from the PoC HTTP/HTTPS servers.
+
+    Empty value auto-detects the sibling psx project (../psx/public
+    relative to this repo). "none" disables static serving.
+    """
+    if value and value.strip().lower() == "none":
+        return None
+    if value and value.strip():
+        p = Path(value).expanduser()
+        return p if p.is_dir() else None
+    candidate = Path(__file__).resolve().parent.parent.parent / "psx" / "public"
+    return candidate if candidate.is_dir() else None
+
+
 @dataclass
 class PocState:
     host_ip: str = "127.0.0.1"
+    static_root: Path | None = None
     redirect_domains: str = DEFAULT_REDIRECT_DOMAINS
     redirect_target: str = DEFAULT_REDIRECT_TARGET
     upstream: str = "1.1.1.1"
@@ -981,6 +998,49 @@ def make_poc_handler():
             if body:
                 self.wfile.write(body)
 
+        def _serve_static(self, st: PocState, path: str) -> bool:
+            """Serve exploit static files (e.g. ../psx/public) for non-manuals hosts.
+
+            Mirrors psx host.py headers (no-store) so the PS4 AppCache
+            manifest revalidates instead of stalling on a cached copy.
+            """
+            root = getattr(st, "static_root", None)
+            if root is None:
+                return False
+            rel = unquote(path).lstrip("/")
+            if rel in ("", "."):
+                rel = "index.html"
+            root_resolved = Path(root).resolve()
+            candidate = (root_resolved / rel).resolve()
+            try:
+                candidate.relative_to(root_resolved)
+            except ValueError:
+                self._send(404, b"not found\n")
+                return True
+            if not candidate.is_file():
+                return False
+            data = candidate.read_bytes()
+            if candidate.name == "cache.manifest":
+                ctype = "text/cache-manifest"
+            elif candidate.suffix.lower() == ".bin":
+                ctype = "application/octet-stream"
+            else:
+                ctype = mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            log(f"HTTP STATIC {path} -> {candidate.name} ({len(data)} bytes)")
+            return True
+
         def do_GET(self):
             st: PocState = self.state
             path = urlparse(self.path).path
@@ -996,6 +1056,10 @@ def make_poc_handler():
             if host and redirect_url and domain_matches(host, st.redirect_domains):
                 log(f"HTTP 302 {host}{path} -> {redirect_url}")
                 return self._send(302, b"", extra={"Location": redirect_url})
+            # Any other host (e.g. this PC's IP after the redirect): serve the
+            # exploit static files (../psx/public) when configured.
+            if self._serve_static(st, path):
+                return
             if path == "/api/status":
                 body = json.dumps({
                     "mode": "python-poc", "host_ip": st.host_ip,
@@ -1018,6 +1082,25 @@ def make_poc_handler():
             return self._send(404, b"not found\n")
 
         def do_POST(self):
+            # psx debug-log collector (mirrors ../psx/host.py /__debug/log)
+            if urlparse(self.path).path == "/__debug/log":
+                try:
+                    length = int(self.headers.get("Content-Length", 0))
+                except (TypeError, ValueError):
+                    length = 0
+                body = self.rfile.read(length) if 0 < length <= 65536 else b""
+                try:
+                    entries = json.loads(body.decode("utf-8", "replace") or "[]")
+                except Exception:
+                    entries = []
+                if isinstance(entries, dict):
+                    entries = [entries]
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict):
+                            log(f"CLIENT-LOG [{str(entry.get('level','info')).upper()}] "
+                                f"({entry.get('source','client')}) {entry.get('message', entry.get('msg',''))}")
+                return self._send(200, b'{"ok": true}', "application/json")
             return self._send(501, b"PoC control is via CLI/watch mode, see poc/README.md\n")
 
     return PocHandler
@@ -1301,6 +1384,7 @@ class PocConfig:
     https_port: int = 443  # 0 = off
     redirect_domains: str = DEFAULT_REDIRECT_DOMAINS
     redirect_target: str = DEFAULT_REDIRECT_TARGET
+    exploit_root: str = ""  # empty = auto-detect ../psx/public; "none" = off
     upstream: str = "1.1.1.1"
     host_ip: str = ""  # empty = auto-detect this PC's LAN IP
 
@@ -1588,9 +1672,12 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
     def start_servers_from_cfg():
         host_ip = cfg.host_ip or lan_ip_towards(cfg.ps4_ip or cfg.upstream or "1.1.1.1")
         state = PocState(host_ip=host_ip, redirect_domains=cfg.redirect_domains,
-                         redirect_target=cfg.redirect_target, upstream=cfg.upstream)
+                         redirect_target=cfg.redirect_target, upstream=cfg.upstream,
+                         static_root=resolve_exploit_root(cfg.exploit_root))
         print(f"PC LAN IP for PS4 DNS/redirect: {host_ip} "
               "(set PS4 Primary+Secondary DNS to this IP)")
+        if state.static_root:
+            print(f"Serving exploit static root: {state.static_root}")
         servers = []
         if cfg.http_port:
             servers.append(_start_http(state, "0.0.0.0", cfg.http_port, use_tls=False))
@@ -1659,6 +1746,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             print(f" 10. SystemCompanion     [{'on (0x0200)' if cfg.system_companion else 'off (0x0201)'}]")
             print(f" 11. Watch direct browser [{cfg.watch_direct_browser}]")
             print(f" 12. Boot2 (startTitle2)  [{cfg.use_boot2}]")
+            print(f" 13. Exploit static root  [{cfg.exploit_root or 'auto (../psx/public)'}]")
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
@@ -1729,6 +1817,11 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                 cfg.use_boot2 = _ask_bool("Use Boot2/startTitle2 packet for title launches?",
                                           cfg.use_boot2)
                 save_and_report("Boot2 mode")
+            elif choice == "13":
+                _v = _ask("Exploit static root ('auto' = ../psx/public, 'none' = off)",
+                          cfg.exploit_root or "auto")
+                cfg.exploit_root = "" if _v.strip().lower() == "auto" else _v.strip()
+                save_and_report("exploit static root")
             elif choice in ("0", ""):
                 return
             else:
@@ -1748,6 +1841,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
         print(f"  key delay   : {cfg.rc_key_delay_ms} ms | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
         print(f"  DNS         : enabled={cfg.dns_enabled} port={cfg.dns_port} upstream={cfg.upstream}")
         print(f"  redirect    : {cfg.redirect_domains} -> {cfg.redirect_target}")
+        print(f"  exploit root: {cfg.exploit_root or 'auto (../psx/public)'}")
         print(f"  servers     : http={cfg.http_port or 'off'} https={cfg.https_port or 'off'} "
               f"host-ip={cfg.host_ip or 'auto'}")
 
@@ -2134,6 +2228,36 @@ def run_loopback_test() -> int:
         resp.read()
         assert resp.status == 200, f"HTTPS handshake endpoint status {resp.status}"
         conn.close()
+        # static exploit serving for non-manuals hosts (IP redirect target)
+        with tempfile.TemporaryDirectory() as td:
+            _root = Path(td)
+            (_root / "index.html").write_text("PSX-INDEX")
+            (_root / "cache.manifest").write_text("CACHE MANIFEST\n")
+            (_root / "src").mkdir()
+            (_root / "src" / "main.js").write_text("// main")
+            state.static_root = _root
+            conn = http.client.HTTPConnection("127.0.0.1", state.http_port, timeout=5)
+            conn.request("GET", "/", headers={"Host": "192.168.1.23"})
+            resp = conn.getresponse()
+            body = resp.read().decode()
+            assert resp.status == 200 and body == "PSX-INDEX", (resp.status, body)
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", state.http_port, timeout=5)
+            conn.request("GET", "/cache.manifest", headers={"Host": "192.168.1.23"})
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 200 and \
+                (resp.getheader("Content-Type") or "").startswith("text/cache-manifest"), \
+                resp.getheader("Content-Type")
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", state.http_port, timeout=5)
+            conn.request("GET", "/../secret", headers={"Host": "192.168.1.23"})
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 404, resp.status
+            conn.close()
+            state.static_root = None
+        log("static exploit serving loopback OK")
         log("HTTP/HTTPS redirect + handshake loopback OK")
     finally:
         http_srv.shutdown()
@@ -2204,6 +2328,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="exploit host URL/IP for manuals.* (default: saved config, else cnsllg.github.io/psx)")
     p.add_argument("--redirect-domains", default="",
                    help="redirect domains, comma-separated (default: saved config)")
+    p.add_argument("--exploit-root", default="",
+                   help="static exploit root to serve after redirect "
+                        "(default: saved config, else auto-detect ../psx/public; 'none' disables)")
     p.add_argument("--upstream", default="",
                    help="upstream DNS for forwarded queries (default: saved config, else 1.1.1.1)")
     p.add_argument("--http-port", type=int, default=0, help="status/redirect HTTP port (0=off, e.g. 80)")
@@ -2308,9 +2435,12 @@ def main(argv: list[str] | None = None) -> int:
             host_ip = args.host_ip or cfg.host_ip or (lan_ip_towards(args.ps4_ip)
                                        if args.ps4_ip else lan_ip_towards("1.1.1.1"))
             state = PocState(host_ip=host_ip, redirect_domains=args.redirect_domains,
-                             redirect_target=args.redirect_target, upstream=args.upstream)
+                             redirect_target=args.redirect_target, upstream=args.upstream,
+                             static_root=resolve_exploit_root(args.exploit_root or cfg.exploit_root))
             log(f"PC LAN IP for PS4 DNS/redirect: {host_ip} "
                 "(set PS4 Primary+Secondary DNS to this IP)")
+            if state.static_root:
+                log(f"serving exploit static root: {state.static_root}")
             if args.http_port:
                 servers.append(_start_http(state, "0.0.0.0", args.http_port, use_tls=False))
             if args.https_port:
