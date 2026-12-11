@@ -552,15 +552,27 @@ class Ps4Session:
         self.dec = cipher.decryptor()
 
         try:
-            # Firmware default is SystemCompanion (info 0x0200, required for
-            # NPXS20102); 0x0201 is the Second Screen (mobile app) context.
-            # The PIN must come from the matching Add Device screen.
-            info_magic = 0x00000200 if system_companion else 0x00000201
-            self._send_encrypted(build_login(credential, pin=pin, passcode=passcode,
-                                             info_magic=info_magic))
-            code = self.wait_for_result(PT_LOGIN_RESULT, timeout=10.0)
+            return self.login_attempt(credential, pin=pin, passcode=passcode,
+                                      system_companion=system_companion)
         except OSError as exc:
             raise PocError(f"Login exchange failed: {exc}") from exc
+
+    def login_attempt(self, credential: str, pin: str = "", passcode: str = "",
+                      system_companion: bool = True) -> int:
+        """Send one Login packet on the existing encrypted connection.
+
+        Firmware default is SystemCompanion (info 0x0200, required for
+        NPXS20102); 0x0201 is the Second Screen (mobile app) context.
+        The PIN must come from the matching Add Device screen, and on
+        real PS4s it appears to be bound to this connection/session:
+        retrying the PIN on the SAME connection works where a fresh
+        connection with the same PIN is rejected as unmatched.
+        """
+        self.used_pin = pin
+        info_magic = 0x00000200 if system_companion else 0x00000201
+        self._send_encrypted(build_login(credential, pin=pin, passcode=passcode,
+                                         info_magic=info_magic))
+        code = self.wait_for_result(PT_LOGIN_RESULT, timeout=10.0)
         self.login_code = code
         if code == 0:
             self._send_encrypted(build_status(0))
@@ -988,19 +1000,28 @@ def login_with_pin_retry(args, ip: str, port: int, credential: str, public_key_p
                                      pin=args.pin or "", passcode=args.passcode or "",
                                      system_companion=_companion)
     log(f"login result {code}: {LOGIN_RESULTS.get(code, 'unknown')}")
-    if code in (20, 23) and sys.stdin.isatty():
-        session.close()
+    # Retry the PIN on the SAME TCP connection (session-bound pairing code):
+    # prompt, then send another Login packet without reconnecting.
+    _attempts = 0
+    while code in (20, 23) and sys.stdin.isatty() and _attempts < 3:
         _where = ("Settings > Remote Play Connection Settings > Add Device"
                   if _companion else
                   "Settings > Mobile App Connection Settings > Add Device")
-        pin = input(f"[poc] Enter the 8-digit PIN shown on the PS4 ({_where}): ").strip()
-        if pin:
-            args.pin = pin  # remember for later launches / watch re-triggers
-            session = Ps4Session(public_key_pem)
-            code = session.connect_and_login(ip, port, credential, pin=pin,
-                                             passcode=args.passcode or "",
-                                             system_companion=_companion)
-            log(f"login retry result {code}: {LOGIN_RESULTS.get(code, 'unknown')}")
+        pin = input(f"[poc] Enter the 8-digit PIN currently shown on the PS4 "
+                    f"({_where}): ").strip()
+        if not pin:
+            break
+        _attempts += 1
+        args.pin = pin  # remember for later launches / watch re-triggers
+        try:
+            code = session.login_attempt(credential, pin=pin,
+                                         passcode=args.passcode or "",
+                                         system_companion=_companion)
+        except OSError as exc:
+            session.close()
+            raise PocError(f"Login exchange failed: {exc}") from exc
+        log(f"login retry result {code}: {LOGIN_RESULTS.get(code, 'unknown')} "
+            f"(same connection, attempt {_attempts})")
     if code != 0:
         session.close()
         raise PocError(f"login failed (code {code}): {LOGIN_RESULTS.get(code, 'unknown')}")
@@ -1593,15 +1614,10 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             elif choice == "3":
                 act_credential_setup()
             elif choice == "4":
-                _where = ("Remote Play" if cfg.system_companion else "Mobile App")
-                _pin = _prompt(
-                    f"8-digit PIN from Settings > {_where} Connection Settings > "
-                    "Add Device (blank = test login without PIN): ")
-                if _pin:
-                    run_action("Pair/login with PIN", launch_guide=False, macro="",
-                               boot_title="", pin=_pin)
-                else:
-                    run_action("Pair/test login", launch_guide=False, macro="", boot_title="")
+                # PIN is prompted mid-connection by login_with_pin_retry
+                # (same-connection retry) — read the code from the PS4
+                # screen at that prompt, while the connection is held open.
+                run_action("Pair/test login", launch_guide=False, macro="", boot_title="")
             elif choice == "5":
                 run_action("Launch User's Guide",
                            launch_guide=True, macro=cfg.rc_macro, boot_title="")
@@ -1739,6 +1755,38 @@ def run_loopback_test() -> int:
     assert ops.count(OP_UP) == 4 and ops.count(OP_LEFT) == 1 and ops.count(OP_ENTER) == 3, f"macro counts wrong: {ops}"
     assert ops.count(OP_KEY_OFF) == 18, f"key_off count wrong: {ops}"
     log(f"TCP 997 loopback session OK (events={events})")
+
+    # --- same-connection PIN retry (mock requires a PIN) ---
+    priv2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub2_pem = priv2.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    events2: list = []
+    srv2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv2.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv2.bind(("127.0.0.1", 0))
+    srv2.listen(1)
+    port2 = srv2.getsockname()[1]
+
+    def server_thread2():
+        conn, _ = srv2.accept()
+        mock.handle_tcp_client(conn, priv2, required_pin="12345678", log_events=events2)
+
+    t2 = threading.Thread(target=server_thread2, daemon=True)
+    t2.start()
+    s2 = Ps4Session(pub2_pem)
+    assert s2.connect_and_login("127.0.0.1", port2, "d" * 64, pin="") == 20, \
+        "mock should ask for PIN on empty login"
+    # Mock returns 20 for a wrong PIN (real PS4: 23); same connection either way.
+    assert s2.login_attempt("d" * 64, pin="00000000") == 20
+    assert s2.login_attempt("d" * 64, pin="12345678") == 0, \
+        "same-connection PIN retry should succeed"
+    s2.bye()
+    t2.join(timeout=10)
+    srv2.close()
+    pins_seen = [e[2] for e in events2 if e[0] == "Login"]
+    assert pins_seen == ["", "00000000", "12345678"], f"mock PIN sequence wrong: {events2}"
+    assert ("Bye",) in events2
+    log("same-connection PIN retry loopback OK")
 
     # --- UDP 987 discovery against a mock responder ---
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
