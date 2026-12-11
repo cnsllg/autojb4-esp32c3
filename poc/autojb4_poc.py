@@ -1593,7 +1593,15 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             elif choice == "3":
                 act_credential_setup()
             elif choice == "4":
-                run_action("Pair/test login", launch_guide=False, macro="", boot_title="")
+                _where = ("Remote Play" if cfg.system_companion else "Mobile App")
+                _pin = _prompt(
+                    f"8-digit PIN from Settings > {_where} Connection Settings > "
+                    "Add Device (blank = test login without PIN): ")
+                if _pin:
+                    run_action("Pair/login with PIN", launch_guide=False, macro="",
+                               boot_title="", pin=_pin)
+                else:
+                    run_action("Pair/test login", launch_guide=False, macro="", boot_title="")
             elif choice == "5":
                 run_action("Launch User's Guide",
                            launch_guide=True, macro=cfg.rc_macro, boot_title="")
