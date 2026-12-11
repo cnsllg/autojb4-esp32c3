@@ -107,6 +107,11 @@ def handle_tcp_client(conn: socket.socket, private_key, required_pin: str = "", 
                 # Send a ServerStatus heartbeat before BootResult to test heartbeat handling.
                 send_pkt(struct.pack("<III", 12, 18, 0))
                 send_pkt(struct.pack("<III", 12, 11, 0))
+            elif pkt_type == 36:  # Boot2 / startTitle2 (title at offset 92)
+                title_id = pkt[92:108].split(b"\x00", 1)[0].decode("ascii", "ignore")
+                events.append(("Boot", title_id))
+                send_pkt(struct.pack("<III", 12, 18, 0))
+                send_pkt(struct.pack("<III", 12, 37, 0))
             elif pkt_type == 28:  # RemoteControl
                 op, hold = struct.unpack_from("<II", pkt, 8)
                 events.append(("RemoteControl", op, hold))

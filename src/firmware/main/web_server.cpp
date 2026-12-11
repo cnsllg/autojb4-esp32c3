@@ -144,6 +144,7 @@ constexpr const char kIndexHtml[] = R"HTML(<!DOCTYPE html>
     <select id="lmode" onchange="syncModeUi()">
       <option value="users_guide">User's Guide (RemoteControl)</option>
       <option value="start_title">startTitle (CUSA / Title ID)</option>
+      <option value="vue_app">VueAfterFree App (spawn CUSA00960)</option>
     </select>
   </label>
   <div id="ugOpts">
@@ -178,7 +179,7 @@ constexpr const char kIndexHtml[] = R"HTML(<!DOCTYPE html>
 <script>
 const g=id=>document.getElementById(id);
 function syncModeUi(){
-  const st=g('lmode').value==='start_title';
+  const st=g('lmode').value==='start_title'||g('lmode').value==='vue_app';
   g('ugOpts').style.display=st?'none':'block';
   g('stOpts').style.display=st?'block':'none';
 }
@@ -588,7 +589,7 @@ esp_err_t WebServer::handle_config(httpd_req_t* req) {
     if (json_get_string(body, "ps4_ip", val)) cfg.ps4_ip = val;
     if (json_get_string(body, "pass_code", val) && !val.empty()) cfg.pass_code = val;
     if (json_get_string(body, "launch_mode", val) &&
-        (val == "users_guide" || val == "start_title")) {
+        (val == "users_guide" || val == "start_title" || val == "vue_app")) {
         cfg.launch_mode = val;
     }
     if (json_get_string(body, "rc_macro", val) && !val.empty()) {

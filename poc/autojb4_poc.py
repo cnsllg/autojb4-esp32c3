@@ -1281,6 +1281,25 @@ def pick_ps4_ip(args, store=None) -> tuple[str, int]:
     return ip, first.host_request_port or args.ps4_port
 
 
+def wait_for_title_running(ip: str, title_id: str, timeout: float = 10.0) -> bool:
+    """Poll discovery until running-app-titleid matches, or timeout.
+
+    Boot/Boot2 result codes alone are not proof a title foregrounded
+    (built-in system titles ack Boot2 without opening), so spawn-based
+    launch modes verify through discovery instead.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            found = discover(target_ip=ip, timeout=1.0)
+        except OSError:
+            found = []
+        if any(m.running_app_titleid == title_id for m in found):
+            return True
+        time.sleep(0.3)
+    return False
+
+
 def _watch_launch_once(args, ip: str, port: int, credential: str,
                        public_key_pem: bytes) -> int:
     """One watch trigger.
@@ -1290,7 +1309,42 @@ def _watch_launch_once(args, ip: str, port: int, credential: str,
     language. If the direct Boot is rejected, fall back to the
     configured launch (User's Guide macro / start_title) on a fresh
     login, so the proven macro path remains the safety net.
+
+    In vue_app launch mode the primary path is spawning the Vue app
+    (CUSA00960, a regular user title like LAPY20003 homebrew, which
+    Boot2 foregrounds reliably — unlike built-in NPXS system titles),
+    verified via discovery running-app, with the macro as fallback.
     """
+    if getattr(args, "launch_mode", "") == "vue_app":
+        vue = copy.copy(args)
+        vue.boot_title = "CUSA00960"
+        vue.boot2 = True
+        vue.launch_guide = False
+        vue.macro = ""
+        vue.key = ""
+        vue.standby = False
+        log("watch: spawning Vue app CUSA00960 (VueAfterFree) via Boot2...")
+        try:
+            rc = run_one_shot(vue, ip, port, credential, public_key_pem)
+        except PocError as exc:
+            log(f"Vue spawn failed ({exc}); falling back to User's Guide macro...")
+            rc = 4
+        args.used_pin = getattr(vue, "used_pin", "") or getattr(args, "used_pin", "")
+        if rc == 0 and wait_for_title_running(
+                ip, "CUSA00960",
+                timeout=float(getattr(args, "vue_verify_timeout_s", 10.0))):
+            log("Vue app running (verified via discovery)")
+            return 0
+        log("Vue spawn not verified; falling back to User's Guide macro...")
+        fb = copy.copy(args)
+        fb.launch_guide = True
+        fb.macro = getattr(args, "rc_macro", DEFAULT_MACRO)
+        fb.boot_title = ""
+        fb.key = ""
+        fb.standby = False
+        rc = run_one_shot(fb, ip, port, credential, public_key_pem)
+        args.used_pin = getattr(fb, "used_pin", "") or args.used_pin
+        return rc
     if getattr(args, "watch_direct_browser", False):
         direct = copy.copy(args)
         direct.boot_title = getattr(args, "boot_title", "") or BROWSER_TITLE_ID
@@ -1378,7 +1432,7 @@ class PocConfig:
     passcode: str = ""
     paired: bool = False
     system_companion: bool = True  # firmware default (info 0x0200, required for NPXS20102)
-    launch_mode: str = "users_guide"  # "users_guide" | "start_title"
+    launch_mode: str = "users_guide"  # "users_guide" | "start_title" | "vue_app"
     title_id: str = BROWSER_TITLE_ID
     rc_macro: str = DEFAULT_MACRO
     rc_key_delay_ms: int = 80
@@ -1481,11 +1535,14 @@ def cfg_to_args(cfg: PocConfig, **overrides) -> argparse.Namespace:
         ps4_ip=cfg.ps4_ip, ps4_port=TCP_PORT,
         pin=cfg.pin, passcode=cfg.passcode, used_pin="",
         system_companion=cfg.system_companion,
-        boot_title=cfg.title_id if cfg.launch_mode == "start_title" else "",
-        boot2=cfg.use_boot2,
+        launch_mode=cfg.launch_mode,
+        rc_macro=cfg.rc_macro,
+        boot_title=(cfg.title_id if cfg.launch_mode == "start_title"
+                    else "CUSA00960" if cfg.launch_mode == "vue_app" else ""),
+        boot2=True if cfg.launch_mode == "vue_app" else cfg.use_boot2,
         watch_direct_browser=cfg.watch_direct_browser,
-        launch_guide=cfg.launch_mode != "start_title",
-        macro="" if cfg.launch_mode == "start_title" else cfg.rc_macro,
+        launch_guide=cfg.launch_mode == "users_guide",
+        macro=cfg.rc_macro if cfg.launch_mode == "users_guide" else "",
         key="", standby=False,
         press_ps_after_delay_ms=cfg.press_ps_after_ms,
         rc_key_delay_ms=cfg.rc_key_delay_ms,
@@ -1764,8 +1821,10 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
-                pick = _prompt("Launch mode: 1=User's Guide macro, 2=startTitle [1]: ")
-                cfg.launch_mode = "start_title" if pick == "2" else "users_guide"
+                pick = _prompt("Launch mode: 1=User's Guide macro, 2=startTitle, "
+                               "3=VueAfterFree app (spawn CUSA00960) [1]: ")
+                cfg.launch_mode = ("vue_app" if pick == "3"
+                                   else "start_title" if pick == "2" else "users_guide")
                 save_and_report("launch mode")
             elif choice == "2":
                 cfg.title_id = _ask("Title ID", cfg.title_id).strip().upper() or cfg.title_id
@@ -2108,6 +2167,67 @@ def run_loopback_test() -> int:
     assert not [e for e in events3 if e[0] == "RemoteControl"], \
         f"direct launch must not send RemoteControl clicks: {events3}"
     log("watch direct-browser loopback OK")
+
+    # --- watch Vue spawn: verified via discovery running-app ---
+    _real_discover = globals()["discover"]
+    events4: list = []
+    srv4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv4.bind(("127.0.0.1", 0))
+    srv4.listen(1)
+    port4 = srv4.getsockname()[1]
+
+    def server_thread4():
+        conn, _ = srv4.accept()
+        mock.handle_tcp_client(conn, priv, required_pin="", log_events=events4)
+
+    t4 = threading.Thread(target=server_thread4, daemon=True)
+    t4.start()
+    globals()["discover"] = lambda *a, **k: [DdpMessage(running_app_titleid="CUSA00960")]
+    try:
+        _vargs = cfg_to_args(PocConfig(credential="c" * 64, launch_mode="vue_app"))
+        assert _vargs.boot_title == "CUSA00960" and _vargs.boot2 is True
+        assert _vargs.launch_guide is False
+        _rc = _watch_launch_once(_vargs, "127.0.0.1", port4, "c" * 64, pub_pem)
+        assert _rc == 0, f"Vue spawn verified path failed rc={_rc}"
+    finally:
+        globals()["discover"] = _real_discover
+    t4.join(timeout=10)
+    srv4.close()
+    assert ("Boot", "CUSA00960") in events4, f"Vue Boot missing: {events4}"
+    assert not [e for e in events4 if e[0] == "RemoteControl"], \
+        f"verified Vue spawn must not send clicks: {events4}"
+    log("watch Vue spawn verified loopback OK")
+
+    # --- watch Vue spawn: unverified -> User's Guide macro fallback ---
+    events5: list = []
+    srv5 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv5.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv5.bind(("127.0.0.1", 0))
+    srv5.listen(4)
+    port5 = srv5.getsockname()[1]
+
+    def server_thread5():
+        for _ in range(2):
+            conn, _ = srv5.accept()
+            mock.handle_tcp_client(conn, priv, required_pin="", log_events=events5)
+
+    t5 = threading.Thread(target=server_thread5, daemon=True)
+    t5.start()
+    globals()["discover"] = lambda *a, **k: []
+    try:
+        _vargs2 = cfg_to_args(PocConfig(credential="c" * 64, launch_mode="vue_app"))
+        _vargs2.vue_verify_timeout_s = 2.0
+        _rc2 = _watch_launch_once(_vargs2, "127.0.0.1", port5, "c" * 64, pub_pem)
+        assert _rc2 == 0, f"Vue fallback macro path failed rc={_rc2}"
+    finally:
+        globals()["discover"] = _real_discover
+    t5.join(timeout=15)
+    srv5.close()
+    assert ("Boot", "CUSA00960") in events5, f"Vue Boot attempt missing: {events5}"
+    assert ("RemoteControl", OP_OPEN_RC, 0) in events5, \
+        f"fallback macro should open RemoteControl: {events5}"
+    log("watch Vue spawn fallback loopback OK")
 
     # --- UDP 987 discovery against a mock responder ---
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

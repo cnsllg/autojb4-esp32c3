@@ -409,7 +409,7 @@ void AutoJbFsm::execute_launch_sequence(std::string_view pin_code, bool manual) 
         xSemaphoreGive(mutex_);
     }
 
-    const bool use_handshake = c.press_ps_after_delay && c.wait_for_handshake;
+    bool use_handshake = c.press_ps_after_delay && c.wait_for_handshake;
     if (use_handshake) {
         xSemaphoreTake(mutex_, portMAX_DELAY);
         waiting_for_handshake_ = true;
@@ -423,7 +423,38 @@ void AutoJbFsm::execute_launch_sequence(std::string_view pin_code, bool manual) 
         xSemaphoreGive(mutex_);
     };
 
-    if (c.launch_mode == "start_title") {
+    bool launched = false;
+    if (c.launch_mode == "vue_app") {
+        // VueAfterFree: spawn the PlayStation Vue user app (CUSA00960)
+        // via Boot2. Regular user titles spawn this way; built-in system
+        // titles (NPXS*) ack Boot2 without foregrounding, so verify the
+        // app is actually running via discovery before trusting it.
+        set_state(FsmState::RunningSequence, "Spawning Vue app CUSA00960 (VueAfterFree)");
+        int32_t boot_code = -1;
+        const auto boot_res = session.start_title("CUSA00960", boot_code, true);
+        bool verified = false;
+        if (boot_res == ps4_net::SessionResult::Ok) {
+            for (int i = 0; i < 20 && !verified; ++i) {
+                const auto disc = ps4_net::poll_ps4_status(target_ip, 400);
+                if (disc.found && disc.info.running_app_titleid == "CUSA00960") {
+                    verified = true;
+                } else {
+                    session.wait_and_service_heartbeats(200);
+                }
+            }
+        }
+        if (verified) {
+            ESP_LOGI(kTag, "Vue app running (verified via discovery)");
+            launched = true;
+            use_handshake = false;  // app triggers the exploit itself; no Entry4 handshake
+            clear_handshake();
+        } else {
+            ESP_LOGW(kTag, "Vue spawn not verified (boot_res=%d code=%ld); falling back to User's Guide macro",
+                     static_cast<int>(boot_res), static_cast<long>(boot_code));
+            set_state(FsmState::RunningSequence, "Vue spawn not verified; falling back to User's Guide macro");
+        }
+    }
+    if (!launched && c.launch_mode == "start_title") {
         set_state(FsmState::RunningSequence, "Launching title " + c.title_id);
         int32_t boot_code = -1;
         const auto boot_res = session.start_title(c.title_id, boot_code, c.use_boot2);
@@ -437,7 +468,9 @@ void AutoJbFsm::execute_launch_sequence(std::string_view pin_code, bool manual) 
                     : ("startTitle failed (code " + std::to_string(boot_code) + ")"));
             return;
         }
-    } else {
+        launched = true;
+    }
+    if (!launched) {
         std::vector<ps4::RemoteStep> steps;
         if (!ps4::parse_remote_macro(c.rc_macro, steps)) {
             clear_handshake();

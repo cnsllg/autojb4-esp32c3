@@ -130,7 +130,12 @@ automatically via the User's Guide macro. Watch can optionally try opening
 the browser **directly** via startTitle `NPXS20102` first (Settings → 11,
 Boot2 variant in Settings → 12; macro fallback if Boot is rejected) — note
 direct Boot returns OK but does not foreground the browser on FW 11.00, so
-the macro is the default there.
+the macro is the default there. Alternatively select the **VueAfterFree
+app** launch mode (Settings → 1 → 3): watch spawns the Vue app
+(`CUSA00960`, a regular user title) via Boot2, verifies it is actually
+running via discovery, and falls back to the macro when it is not.
+Regular/homebrew titles spawn reliably this way; built-in system
+titles (NPXS*) do not foreground via Boot.
 `manuals.playstation.net/.com` resolves to this PC, the
 HTTPS server redirects the browser to your exploit host (default `https://cnsllg.github.io/psx`),
 and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
