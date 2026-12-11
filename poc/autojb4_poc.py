@@ -73,6 +73,7 @@ TCP_PORT = 997
 DDP_VERSION = "00020020"
 BROWSER_TITLE_ID = "NPXS20102"
 DEFAULT_MACRO = "up,right*10,left,enter,wait:600,up*10,enter,wait:400,enter"
+OLD_DEFAULT_MACRO = "up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter"
 CLIENT_HELLO_MAGIC = 0x6F636370
 CLIENT_HELLO_VERSION = 0x00020000
 
@@ -1323,6 +1324,10 @@ class PocConfig:
                     setattr(cfg, key, str(value))
             except (TypeError, ValueError):
                 continue
+        # Migrate the previous built-in default macro (up*3) to the current
+        # one (up*10) so a stale saved config cannot mask the new default.
+        if cfg.rc_macro == OLD_DEFAULT_MACRO:
+            cfg.rc_macro = DEFAULT_MACRO
         return cfg
 
 
@@ -1869,6 +1874,7 @@ def run_loopback_test() -> int:
         assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
         assert store.cfg.system_companion is True  # firmware default (info 0x0200)
         assert store.cfg.watch_direct_browser is False and store.cfg.use_boot2 is False
+        assert PocConfig.from_dict({"rc_macro": OLD_DEFAULT_MACRO}).rc_macro == DEFAULT_MACRO
         store.cfg.ps4_ip = "192.0.2.99"
         store.cfg.ps4_name = "Mock-PS4"
         store.cfg.credential = "c" * 64
