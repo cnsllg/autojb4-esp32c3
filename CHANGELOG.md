@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.2.0 - Default exploit host changed
+
+- Default redirect target is now `https://cnsllg.github.io/psx` instead of upstream Entry4 (`https://e4.alexutzu.pro/auto`) in firmware and Python PoC; existing firmware installs migrate the old default once via NVS `host_v1`.
+- Python PoC verified end-to-end on a real PS4 (FW 11.00, VueUser restored-backup profile): pairing, User's Guide launch. Credential import from PS4 `np/account.dat` via FTP added for restored-backup profiles whose stored credential is not derived from the local account ID.
+
 ## 1.1.0 - Initial ESP32-C3 port
 
 - Switched the build target from the Xtensa ESP32 to the RISC-V ESP32-C3 (`CONFIG_IDF_TARGET="esp32c3"`).

@@ -2,7 +2,7 @@
 > This fork targets the **ESP32-C3**. Upstream `autojb4.bin` binaries were built for the Xtensa ESP32 and **must not** be flashed to a C3 — the device will not boot. Always build from source with `CONFIG_IDF_TARGET="esp32c3"` and flash with `--chip esp32c3`.
 
 > [!IMPORTANT]
-> The default **Entry4** jailbreak (`e4.alexutzu.pro`) is **experimental** and only supports a few firmware versions — unless you're on **14.02**, you should change it to a different jailbreak host in the settings. **AutoJB4** itself has been tested, just not thoroughly enough yet, though the method should work on most PS4 firmwares.
+> The default jailbreak host (`cnsllg.github.io/psx`) is **experimental** and may only support certain firmware versions — if your firmware isn't supported, change it to a different jailbreak host in the settings (upstream Entry4 at `e4.alexutzu.pro` remains compatible). **AutoJB4** itself has been tested, just not thoroughly enough yet, though the method should work on most PS4 firmwares.
 
 # AutoJB4 — PS4 Auto-Jailbreak (**ESP32-C3**)
 
@@ -96,7 +96,7 @@ Next, **pair AutoJB4 with the PS4**:
 In **2. Settings & Wi-Fi** and **3. DNS Server (UDP 53)** on `http://<ESP32C3_IP>/`:
 
 - **Launch Mode:** Keep **`User's Guide (RemoteControl)`** (default). AutoJB4 navigates **Settings → User's Guide** using the **Remote Macro** (`up,right*10,left,enter,wait:600,up*3,enter,wait:400,enter`).
-- **DNS Server (UDP 53):** Keep **Enable DNS Forwarding & Redirect Server** and **Built-in Sony Update/Telemetry Blocklist** checked. By default, `manuals.playstation.net` and `manuals.playstation.com` redirect to `https://e4.alexutzu.pro/auto` (or enter a local exploit host's **LAN IPv4** in **Redirect Target** to resolve directly to that server).
+- **DNS Server (UDP 53):** Keep **Enable DNS Forwarding & Redirect Server** and **Built-in Sony Update/Telemetry Blocklist** checked. By default, `manuals.playstation.net` and `manuals.playstation.com` redirect to `https://cnsllg.github.io/psx` (or enter a local exploit host's **LAN IPv4** in **Redirect Target** to resolve directly to that server).
 - **Auto-trigger:** Keep **Auto-trigger on PS4 boot/idle** and **Only auto-trigger on Standby/Offline → Boot transition** checked so AutoJB4 runs once every time the PS4 boots or wakes from Rest Mode.
 - **Auto-exit browser (optional):** Check **Press PS button after exploit / handshake** and keep **Wait for Entry4 /auto completion handshake** checked. AutoJB4 waits for Entry4 to signal completion (plus 0.5s), then presses **PS** to return to the home screen. *(If using a host without Entry4 handshake, uncheck **Wait for Entry4 /auto completion handshake** and set **Exploit Delay (ms)** instead.)*
 - Click **Save Config**, then click **Launch Now** (or press **BOOT (`GPIO 9` by default on C3)** briefly on the ESP32-C3) to verify the PS4 opens **User's Guide** and loads your exploit host.
@@ -171,5 +171,5 @@ python src/tests/host/mock_ps4.py --self-test
 
 - Original idea inspired by [The Taint of Greatness](https://www.youtube.com/@taintofgreatness) (YouTube) — thanks for the ESP32 auto-jailbreak concept.
 - Built with [ESP-IDF](https://github.com/espressif/esp-idf) (mbedTLS and lwIP).
-- Built to pair with browser-based PS4 jailbreak hosts such as Entry4 (`https://e4.alexutzu.pro/auto`).
+- Built to pair with browser-based PS4 jailbreak hosts such as the default host (`https://cnsllg.github.io/psx`) or Entry4 (`https://e4.alexutzu.pro/auto`).
 - Project code is released under the [MIT License](LICENSE).

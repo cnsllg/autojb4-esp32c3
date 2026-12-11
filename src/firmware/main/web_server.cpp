@@ -169,7 +169,7 @@ constexpr const char kIndexHtml[] = R"HTML(<!DOCTYPE html>
   <small>Set PS4 Primary DNS to this ESP32's IP. Redirects User's Guide to your exploit host and forwards other queries to your Sony-blocking DNS.</small>
   <label><input id="dnsen" type="checkbox" style="width:auto"> Enable DNS Forwarding &amp; Redirect Server (UDP 53)</label>
   <label>Redirect Domain(s)<input id="dnsdom" placeholder="manuals.playstation.net,manuals.playstation.com"></label>
-  <label>Redirect Target (Domain/URL or LAN IPv4)<input id="dnsip" placeholder="https://e4.alexutzu.pro/auto or 192.168.1.50"></label>
+  <label>Redirect Target (Domain/URL or LAN IPv4)<input id="dnsip" placeholder="https://cnsllg.github.io/psx or 192.168.1.50"></label>
   <label>Upstream DNS IPv4 (blank = router DHCP DNS)<input id="dnsup"></label>
   <label><input id="dnsblk" type="checkbox" style="width:auto"> Built-in Sony Update/Telemetry Blocklist (NXDOMAIN)</label>
   <div class="row"><button class="warn" onclick="saveCfg()">Save Config</button></div>
@@ -408,7 +408,7 @@ bool should_redirect_http_host(httpd_req_t* req, const AutoJbConfig& cfg) {
 esp_err_t send_redirect_response(httpd_req_t* req, const AutoJbConfig& cfg) {
     std::string url = ps4::build_redirect_url(cfg.dns_redirect_ip);
     if (url.empty()) {
-        url = "https://e4.alexutzu.pro/auto";
+        url = "https://cnsllg.github.io/psx";
     }
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", url.c_str());

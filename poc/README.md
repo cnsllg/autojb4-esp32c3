@@ -127,7 +127,7 @@ Then configure the PS4 once (same as for the firmware):
 
 Now turning the PS4 on (or waking it from Rest Mode) triggers the launch
 automatically, `manuals.playstation.net/.com` resolves to this PC, the
-HTTPS server redirects the browser to your exploit host (default Entry4),
+HTTPS server redirects the browser to your exploit host (default `https://cnsllg.github.io/psx`),
 and DNS/HTTP handshake signals are logged. Ctrl+C stops everything.
 
 ## Troubleshooting

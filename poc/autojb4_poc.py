@@ -110,7 +110,7 @@ SONY_BLOCKED_SUFFIXES = [
     "playstation.net.akamaized.net",
 ]
 DEFAULT_REDIRECT_DOMAINS = "manuals.playstation.net,manuals.playstation.com"
-DEFAULT_REDIRECT_TARGET = "https://e4.alexutzu.pro/auto"
+DEFAULT_REDIRECT_TARGET = "https://cnsllg.github.io/psx"
 SIGNAL_DOMAINS = {
     "autojb4-start.playstation.net": "start", "autojb4-start.playstation.com": "start",
     "autojb4-done.playstation.net": "done", "autojb4-done.playstation.com": "done",
@@ -1981,9 +1981,9 @@ def run_loopback_test() -> int:
     assert not is_sony_blocked("manuals.playstation.net")
     assert domain_matches("manuals.playstation.net", DEFAULT_REDIRECT_DOMAINS)
     assert signal_of("autojb4-done.playstation.net") == "done"
-    assert build_redirect_url("e4.alexutzu.pro") == "https://e4.alexutzu.pro/"
-    assert build_redirect_url("https://e4.alexutzu.pro/900") == "https://e4.alexutzu.pro/900"
-    assert is_ipv4_literal("192.168.1.50") and not is_ipv4_literal("e4.alexutzu.pro")
+    assert build_redirect_url("cnsllg.github.io/psx") == "https://cnsllg.github.io/psx"
+    assert build_redirect_url("cnsllg.github.io") == "https://cnsllg.github.io/"
+    assert is_ipv4_literal("192.168.1.50") and not is_ipv4_literal("cnsllg.github.io")
 
     state = PocState(host_ip="192.0.2.10", upstream="192.0.2.53")
     stop = threading.Event()
@@ -2117,7 +2117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dns-bind-ip", default="0.0.0.0")
     p.add_argument("--host-ip", default="", help="LAN IP of this PC (PS4 DNS target and redirect A record)")
     p.add_argument("--redirect-target", default="",
-                   help="exploit host URL/IP for manuals.* (default: saved config, else Entry4)")
+                   help="exploit host URL/IP for manuals.* (default: saved config, else cnsllg.github.io/psx)")
     p.add_argument("--redirect-domains", default="",
                    help="redirect domains, comma-separated (default: saved config)")
     p.add_argument("--upstream", default="",

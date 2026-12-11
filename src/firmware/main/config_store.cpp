@@ -62,7 +62,7 @@ void apply_defaults(AutoJbConfig& out) {
     out.paired = false;
     out.dns_enabled = true;
     out.dns_redirect_domain = "manuals.playstation.net,manuals.playstation.com";
-    out.dns_redirect_ip = "https://e4.alexutzu.pro/auto";
+    out.dns_redirect_ip = "https://cnsllg.github.io/psx";
     out.dns_upstream = "62.210.38.117";
     out.dns_block_sony = true;
 }
@@ -106,7 +106,7 @@ bool ConfigStore::load(AutoJbConfig& out) {
     if (out.dns_redirect_domain.empty()) {
         out.dns_redirect_domain = "manuals.playstation.net,manuals.playstation.com";
     }
-    out.dns_redirect_ip = read_str(handle, "dns_ip", "https://e4.alexutzu.pro/auto");
+    out.dns_redirect_ip = read_str(handle, "dns_ip", "https://cnsllg.github.io/psx");
     out.dns_upstream = read_str(handle, "dns_up", "62.210.38.117");
     out.dns_block_sony = read_bool(handle, "dns_blk", true);
 
@@ -116,10 +116,22 @@ bool ConfigStore::load(AutoJbConfig& out) {
             nvs_set_str(handle, "dns_dom", out.dns_redirect_domain.c_str());
         }
         if (out.dns_redirect_ip.empty() || out.dns_redirect_ip == "e4.alexutzu.pro") {
-            out.dns_redirect_ip = "https://e4.alexutzu.pro/auto";
+            out.dns_redirect_ip = "https://cnsllg.github.io/psx";
             nvs_set_str(handle, "dns_ip", out.dns_redirect_ip.c_str());
         }
         nvs_set_u8(handle, "dns_v3", 1);
+        nvs_commit(handle);
+    }
+
+    // Fork migration: upstream installs stored the Entry4 default in NVS;
+    // move them to this fork's default exploit host exactly once.
+    if (!read_bool(handle, "host_v1", false)) {
+        if (out.dns_redirect_ip == "https://e4.alexutzu.pro/auto" ||
+            out.dns_redirect_ip == "e4.alexutzu.pro") {
+            out.dns_redirect_ip = "https://cnsllg.github.io/psx";
+            nvs_set_str(handle, "dns_ip", out.dns_redirect_ip.c_str());
+        }
+        nvs_set_u8(handle, "host_v1", 1);
         nvs_commit(handle);
     }
 
