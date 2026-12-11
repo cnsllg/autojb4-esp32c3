@@ -693,7 +693,8 @@ class Ps4Session:
         self._send_encrypted(build_standby())
         return self.wait_for_result(PT_STANDBY_RESULT, timeout=10.0)
 
-    def send_remote_sequence(self, steps: list[RemoteStep], key_delay_ms: int = 80) -> bool:
+    def send_remote_sequence(self, steps: list[RemoteStep], key_delay_ms: int = 80,
+                             transition_delay_ms: int = 200) -> bool:
         # PS4 ignores OPEN_RC if sent <1500 ms after TCP connect.
         since_connect_ms = (time.monotonic() - self.connected_at) * 1000
         if since_connect_ms < 1500:
@@ -701,10 +702,17 @@ class Ps4Session:
         self._send_encrypted(build_remote_control(OP_OPEN_RC))
         self.pump(120)
         seen_first_key = False
+        prev_op: int | None = None
         for step in steps:
             if step.is_wait:
                 self.pump(step.wait_ms)
+                prev_op = None  # explicit wait already covers any transition
                 continue
+            # Pause only when the button *changes* (e.g. right -> left) so
+            # XMB focus can move; same-button repeats stay fast.
+            if prev_op is not None and step.op != prev_op and transition_delay_ms > 0:
+                log(f"remote: transition pause {transition_delay_ms}ms")
+                self.pump(transition_delay_ms)
             is_initial_up = (not seen_first_key and step.op == OP_UP)
             seen_first_key = True
             press_ms, settle_ms = step_timing(step.op, is_initial_up, key_delay_ms)
@@ -713,6 +721,7 @@ class Ps4Session:
             self.pump(press_ms)
             self._send_encrypted(build_remote_control(OP_KEY_OFF))
             self.pump(settle_ms)
+            prev_op = step.op
         self._send_encrypted(build_remote_control(OP_CLOSE_RC))
         self.pump(100)
         return True
@@ -1232,7 +1241,9 @@ def run_one_shot(args, ip: str, port: int, credential: str, public_key_pem: byte
             else:
                 steps = parse_remote_macro(args.macro or DEFAULT_MACRO)
             log(f"sending remote sequence ({len(steps)} step(s))")
-            session.send_remote_sequence(steps, key_delay_ms=args.rc_key_delay_ms)
+            session.send_remote_sequence(
+                steps, key_delay_ms=args.rc_key_delay_ms,
+                transition_delay_ms=getattr(args, "key_transition_delay_ms", 200))
             log("remote sequence done")
         if args.press_ps_after_delay_ms:
             log(f"waiting {args.press_ps_after_delay_ms} ms, then pressing PS...")
@@ -1371,6 +1382,7 @@ class PocConfig:
     title_id: str = BROWSER_TITLE_ID
     rc_macro: str = DEFAULT_MACRO
     rc_key_delay_ms: int = 80
+    key_transition_delay_ms: int = 200  # extra pause only when the button changes
     press_ps_after_ms: int = 0  # 0 = off
     use_boot2: bool = False  # startTitle2 (Boot2) instead of Boot for title launches
     # Watch opens browser via startTitle first (macro fallback). Default OFF:
@@ -1477,6 +1489,7 @@ def cfg_to_args(cfg: PocConfig, **overrides) -> argparse.Namespace:
         key="", standby=False,
         press_ps_after_delay_ms=cfg.press_ps_after_ms,
         rc_key_delay_ms=cfg.rc_key_delay_ms,
+        key_transition_delay_ms=cfg.key_transition_delay_ms,
         poll_interval_s=cfg.poll_interval_s, discover_timeout=5.0,
     )
     for key, value in overrides.items():
@@ -1747,6 +1760,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
             print(f" 11. Watch direct browser [{cfg.watch_direct_browser}]")
             print(f" 12. Boot2 (startTitle2)  [{cfg.use_boot2}]")
             print(f" 13. Exploit static root  [{cfg.exploit_root or 'auto (../psx/public)'}]")
+            print(f" 14. Key transition pause [{cfg.key_transition_delay_ms} ms]")
             print("  0. Back")
             choice = _prompt("Select: ")
             if choice == "1":
@@ -1822,6 +1836,11 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
                           cfg.exploit_root or "auto")
                 cfg.exploit_root = "" if _v.strip().lower() == "auto" else _v.strip()
                 save_and_report("exploit static root")
+            elif choice == "14":
+                cfg.key_transition_delay_ms = _ask_int(
+                    "Pause when button changes (ms, 0=off)",
+                    cfg.key_transition_delay_ms, 0, 5000)
+                save_and_report("key transition delay")
             elif choice in ("0", ""):
                 return
             else:
@@ -1838,7 +1857,7 @@ def run_interactive(store: PocConfigStore, public_key_pem: bytes) -> int:
         print(f"  companion   : {'SystemCompanion 0x0200 (Remote Play PIN)' if cfg.system_companion else 'SecondScreen 0x0201 (Mobile App PIN)'}")
         print(f"  watch       : direct-browser={cfg.watch_direct_browser} boot2={cfg.use_boot2}")
         print(f"  launch      : mode={cfg.launch_mode} title={cfg.title_id} macro={cfg.rc_macro}")
-        print(f"  key delay   : {cfg.rc_key_delay_ms} ms | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
+        print(f"  key delay   : {cfg.rc_key_delay_ms} ms (transition +{cfg.key_transition_delay_ms} ms) | press-PS-after: {cfg.press_ps_after_ms or 'off'}")
         print(f"  DNS         : enabled={cfg.dns_enabled} port={cfg.dns_port} upstream={cfg.upstream}")
         print(f"  redirect    : {cfg.redirect_domains} -> {cfg.redirect_target}")
         print(f"  exploit root: {cfg.exploit_root or 'auto (../psx/public)'}")
@@ -1968,6 +1987,7 @@ def run_loopback_test() -> int:
         assert store.cfg.redirect_target == DEFAULT_REDIRECT_TARGET and store.cfg.http_port == 80
         assert store.cfg.system_companion is True  # firmware default (info 0x0200)
         assert store.cfg.watch_direct_browser is False and store.cfg.use_boot2 is False
+        assert store.cfg.key_transition_delay_ms == 200
         assert PocConfig.from_dict({"rc_macro": OLD_DEFAULT_MACRO}).rc_macro == DEFAULT_MACRO
         store.cfg.ps4_ip = "192.0.2.99"
         store.cfg.ps4_name = "Mock-PS4"
@@ -2313,6 +2333,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--press-ps-after-delay-ms", type=int, default=0,
                    help="wait this long after launch, then press PS (exit browser)")
     p.add_argument("--rc-key-delay-ms", type=int, default=80, help="remote key settle delay (default 80)")
+    p.add_argument("--key-transition-delay-ms", type=int, default=None,
+                   help="extra pause when the remote button changes (default: saved config, else 200)")
     p.add_argument("--wake", action="store_true", help="send WAKEUP (UDP 987) to wake PS4 from Rest Mode")
     p.add_argument("--capture-credential", action="store_true",
                    help="MiM capture: listen on UDP 987 for the Second Screen app credential")
@@ -2388,6 +2410,8 @@ def main(argv: list[str] | None = None) -> int:
         args.passcode = cfg.passcode
     if args.system_companion is None:
         args.system_companion = cfg.system_companion
+    if args.key_transition_delay_ms is None:
+        args.key_transition_delay_ms = cfg.key_transition_delay_ms
     args.redirect_target = args.redirect_target or cfg.redirect_target
     args.redirect_domains = args.redirect_domains or cfg.redirect_domains
     args.upstream = args.upstream or cfg.upstream

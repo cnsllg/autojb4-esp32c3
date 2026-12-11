@@ -575,12 +575,22 @@ bool Ps4Session::send_remote_sequence(
     }
 
     bool seen_first_key = false;
+    bool have_prev = false;
+    ps4::RemoteOp prev_op = ps4::RemoteOp::Enter;
     for (const auto& step : steps) {
         if (step.is_wait) {
             if (!wait_and_service_heartbeats(step.wait_ms)) {
                 return false;
             }
+            have_prev = false;  // explicit wait already covers any transition
             continue;
+        }
+        // Pause briefly only when the button changes so XMB focus can move;
+        // same-button repeats (e.g. right*10) stay fast.
+        if (have_prev && step.op != prev_op) {
+            if (!wait_and_service_heartbeats(200)) {
+                return false;
+            }
         }
         const bool is_initial_up = (!seen_first_key && step.op == ps4::RemoteOp::Up);
         seen_first_key = true;
@@ -601,6 +611,8 @@ bool Ps4Session::send_remote_sequence(
         if (!wait_and_service_heartbeats(timing.settle_ms)) {
             return false;
         }
+        prev_op = step.op;
+        have_prev = true;
     }
 
     if (!send_rc(ps4::RemoteOp::CloseRc)) {
