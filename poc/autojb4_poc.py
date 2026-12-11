@@ -404,14 +404,46 @@ def send_wake_and_launch(ip: str, credential: str) -> bool:
     return True
 
 
-def capture_credential(timeout: float = 60.0, port: int = DDP_PORT) -> str | None:
-    """MiM capture: listen on UDP 987 for the Second Screen app credentials."""
+def build_dummy_standby_response(host_id: str = "1234567890AB",
+                                 host_name: str = "AutoJB4",
+                                 system_version: str = "09000000") -> bytes:
+    """Dummy standby SRCH response — mirrors firmware build_dummy_standby_response."""
+    return (
+        "HTTP/1.1 620 Server Standby\n"
+        f"host-id:{host_id}\n"
+        "host-type:PS4\n"
+        f"host-name:{host_name}\n"
+        f"host-request-port:{TCP_PORT}\n"
+        f"system-version:{system_version}\n"
+        f"device-discovery-protocol-version:{DDP_VERSION}\n"
+    ).encode("utf-8")
+
+
+def capture_credential(timeout: float = 60.0, port: int = DDP_PORT,
+                       host_name: str = "AutoJB4",
+                       system_version: str | None = None) -> str | None:
+    """MiM capture: advertise a dummy standby PS4 on UDP 987 and capture the
+    user-credential from the Second Screen app's WAKEUP (mirrors the firmware
+    run_mim_capture and ps4-waker Dummy). The app lists the dummy console,
+    the user taps it, and the app sends its credential to this PC.
+    """
+    if not system_version:
+        try:
+            found = discover(timeout=2.0)
+            system_version = found[0].system_version if found else ""
+        except OSError:
+            system_version = ""
+        if not system_version:
+            system_version = "09000000"
+    standby_rsp = build_dummy_standby_response(host_name=host_name,
+                                               system_version=system_version)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", port))
     sock.settimeout(1.0)
-    log(f"listening on UDP {port} for {timeout:.0f}s — open the PS4 Second Screen app "
-        "on your phone and select this PoC as the console...")
+    log(f"MiM capture listening on UDP {port} for {timeout:.0f}s, advertising dummy "
+        f"console {host_name!r} (standby 620) — open the PS4 Second Screen app on your "
+        "phone, sign in, and tap the AutoJB4 console...")
     deadline = time.monotonic() + timeout
     try:
         while time.monotonic() < deadline:
@@ -420,10 +452,18 @@ def capture_credential(timeout: float = 60.0, port: int = DDP_PORT) -> str | Non
             except socket.timeout:
                 continue
             text = data.decode("utf-8", "ignore")
-            m = re.search(r"(?im)^user-credential:\s*([0-9a-fA-F]{64})\s*$", text)
-            if m:
-                log(f"captured user-credential from {addr}: {m.group(1).lower()}")
-                return m.group(1).lower()
+            if text.startswith("SRCH"):
+                try:
+                    sock.sendto(standby_rsp, addr)
+                except OSError:
+                    pass
+                log(f"SRCH from {addr} -> dummy standby response sent")
+                continue
+            if text.startswith(("WAKEUP", "LAUNCH")):
+                m = re.search(r"(?im)^user-credential:\s*([0-9a-fA-F]{64})\s*$", text)
+                if m:
+                    log(f"captured user-credential from {addr}: {m.group(1).lower()}")
+                    return m.group(1).lower()
     finally:
         sock.close()
     return None
@@ -1814,6 +1854,34 @@ def run_loopback_test() -> int:
     assert found and found[0].host_name == "Mock-PS4" and found[0].status_code == 200, \
         f"discovery failed: {found}"
     log("UDP 987 discovery loopback OK")
+
+    # --- MiM capture dummy responder (SRCH -> 620, WAKEUP -> credential) ---
+    cap_result: dict = {}
+
+    def cap_thread():
+        cap_result["cred"] = capture_credential(timeout=15.0, port=DDP_PORT,
+                                                system_version="09000000")
+
+    tc = threading.Thread(target=cap_thread, daemon=True)
+    tc.start()
+    time.sleep(0.5)
+    cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    cli.settimeout(2)
+    rsp = b""
+    for _ in range(5):
+        cli.sendto(build_ddp_command("SRCH"), ("127.0.0.1", DDP_PORT))
+        try:
+            rsp, _ = cli.recvfrom(2048)
+            break
+        except socket.timeout:
+            continue
+    assert b"620 Server Standby" in rsp and b"host-name:AutoJB4" in rsp, \
+        f"dummy standby response wrong: {rsp!r}"
+    cli.sendto(build_ddp_command("WAKEUP", "e" * 64), ("127.0.0.1", DDP_PORT))
+    tc.join(timeout=10)
+    cli.close()
+    assert cap_result.get("cred") == "e" * 64, f"MiM capture failed: {cap_result}"
+    log("MiM capture dummy loopback OK")
 
     # --- DNS codec + server on loopback ---
     assert is_sony_blocked("fuk01.ps4.update.playstation.net")
